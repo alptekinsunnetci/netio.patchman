@@ -15,9 +15,9 @@ import (
 	"netio.patchman/internal/timeutil"
 )
 
-// Two-factor sign-in: after the password, users with an authenticator get a
+// Two-factor sign-in: after the password, users with a second factor get a
 // short-lived challenge (cookie np_mfa, in memory on the server) and enter a
-// TOTP code or a single-use recovery code.
+// TOTP code, confirm with a passkey or use a single-use recovery code.
 
 const (
 	mfaCookie   = "np_mfa"
@@ -109,35 +109,55 @@ func (s *Server) mfaFromRequest(r *http.Request) (string, mfaChallenge, bool) {
 }
 
 func (s *Server) loginMFAPage(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.mfaFromRequest(r); !ok {
+	hash, ch, ok := s.mfaFromRequest(r)
+	if !ok {
 		s.redirect(w, r, "/login", "error", s.l.T("mfa.login.expired"))
 		return
 	}
-	s.render(w, r, http.StatusOK, "loginmfa", s.page(r, s.l.T("mfa.login.title"), ""))
+	u, err := s.st.UserByID(r.Context(), ch.userID)
+	if err != nil {
+		s.redirect(w, r, "/login", "error", s.l.T("mfa.login.expired"))
+		return
+	}
+	s.renderLoginMFA(w, r, http.StatusOK, "", hash, u)
+}
+
+// renderLoginMFA shows the second step with the factors the user has; a
+// passkey gets a fresh challenge on every rendering.
+func (s *Server) renderLoginMFA(w http.ResponseWriter, r *http.Request, status int, errKey, hash string, u store.User) {
+	d := s.page(r, s.l.T("mfa.login.title"), "")
+	if errKey != "" {
+		d.Error = s.l.T(errKey)
+	}
+	data := map[string]any{"TOTP": u.TOTPEnabled()}
+	if u.Passkeys > 0 {
+		keys, err := s.st.Passkeys(r.Context(), u.ID)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		rp := s.rpFor(r)
+		data["Passkey"] = passkeyGetOptions(rp, s.passkeys.issue("mfa:"+hash), keys)
+	}
+	d.Data = data
+	s.render(w, r, status, "loginmfa", d)
 }
 
 var totpCodeRE = regexp.MustCompile(`^[0-9]{6}$`)
 
 func (s *Server) loginMFASubmit(w http.ResponseWriter, r *http.Request) {
 	ip := s.clientIP(r)
-	fail := func(status int, key string) {
-		d := s.page(r, s.l.T("mfa.login.title"), "")
-		d.Error = s.l.T(key)
-		s.render(w, r, status, "loginmfa", d)
-	}
 	if !s.sameOrigin(r) {
-		fail(http.StatusForbidden, "error.csrf.body")
+		d := s.page(r, s.l.T("mfa.login.title"), "")
+		d.Error = s.l.T("error.csrf.body")
+		d.Data = map[string]any{"TOTP": true}
+		s.render(w, r, http.StatusForbidden, "loginmfa", d)
 		return
 	}
 	hash, ch, ok := s.mfaFromRequest(r)
 	if !ok {
 		s.clearMFACookie(w, r)
 		s.redirect(w, r, "/login", "error", s.l.T("mfa.login.expired"))
-		return
-	}
-	limitKey := "mfa:" + strconv.FormatInt(ch.userID, 10)
-	if s.limiter.Blocked(limitKey) {
-		fail(http.StatusTooManyRequests, "login.rate_limited")
 		return
 	}
 	u, err := s.st.UserByID(r.Context(), ch.userID)
@@ -147,7 +167,13 @@ func (s *Server) loginMFASubmit(w http.ResponseWriter, r *http.Request) {
 		s.redirect(w, r, "/login", "error", s.l.T("login.invalid"))
 		return
 	}
-	method, ok, err := s.checkSecondFactor(r, u, r.PostFormValue("code"))
+	fail := func(status int, key string) { s.renderLoginMFA(w, r, status, key, hash, u) }
+	limitKey := "mfa:" + strconv.FormatInt(ch.userID, 10)
+	if s.limiter.Blocked(limitKey) {
+		fail(http.StatusTooManyRequests, "login.rate_limited")
+		return
+	}
+	method, ok, err := s.checkSecondFactor(r, u, r.PostFormValue("code"), "mfa:"+hash)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
@@ -179,11 +205,19 @@ func (s *Server) loginMFASubmit(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, safeNext(ch.next), http.StatusSeeOther)
 }
 
-// checkSecondFactor accepts a current TOTP code (each step once) or an unused
-// recovery code, and reports which one matched.
-func (s *Server) checkSecondFactor(r *http.Request, u store.User, input string) (string, bool, error) {
+// checkSecondFactor accepts a passkey assertion (challenge stored under
+// passkeyKey), a current TOTP code (each step once) or an unused recovery
+// code, and reports which one matched.
+func (s *Server) checkSecondFactor(r *http.Request, u store.User, input, passkeyKey string) (string, bool, error) {
+	if passkeyPosted(r) {
+		ok, err := s.verifyPasskeyAssertion(r, u, passkeyKey)
+		return "passkey", ok, err
+	}
 	code := strings.ReplaceAll(strings.TrimSpace(input), " ", "")
 	if totpCodeRE.MatchString(code) {
+		if !u.TOTPEnabled() {
+			return "totp", false, nil
+		}
 		step, ok := auth.VerifyTOTP(u.TOTPSecret, code, timeutil.Now())
 		if !ok {
 			return "totp", false, nil
@@ -215,6 +249,11 @@ func (s *Server) renderProfile(w http.ResponseWriter, r *http.Request, status in
 		s.serverError(w, r, err)
 		return
 	}
+	keys, err := s.st.Passkeys(r.Context(), sess.user.ID)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	d := s.page(r, s.l.T("profile.title"), "profile")
 	d.Error = errMsg
 	tokens, err := s.st.ListAPITokens(r.Context(), sess.user.ID)
@@ -222,8 +261,12 @@ func (s *Server) renderProfile(w http.ResponseWriter, r *http.Request, status in
 		s.serverError(w, r, err)
 		return
 	}
+	rp := s.rpFor(r)
+	challenge := s.passkeys.issue("sess:" + sess.tokenHash)
 	data := map[string]any{"RecoveryLeft": left, "MFARequired": s.mfaRequired(), "MissingMFA": s.mfaRequired() && !sess.user.MFAEnabled(),
-		"APITokens": tokens, "BaseURL": s.baseURL()}
+		"APITokens": tokens, "BaseURL": s.baseURL(), "Passkeys": keys, "PasskeyUsable": rp.Usable(), "PasskeyMax": store.MaxPasskeys,
+		"PasskeyCreate": passkeyCreateOptions(rp, challenge, sess.user, keys), "PasskeyGet": passkeyGetOptions(rp, challenge, keys),
+		"External": sess.user.AuthSource}
 	for k, v := range extra {
 		data[k] = v
 	}
@@ -237,7 +280,7 @@ func (s *Server) newSetup(u store.User, secret string) mfaSetup {
 
 func (s *Server) profileMFASetup(w http.ResponseWriter, r *http.Request) {
 	u := sessionFrom(r).user
-	if u.MFAEnabled() {
+	if u.TOTPEnabled() || !u.HasPassword() {
 		s.redirect(w, r, "/profile", "info", s.l.T("mfa.already_enabled"))
 		return
 	}
@@ -260,14 +303,17 @@ func (s *Server) profileMFAEnable(w http.ResponseWriter, r *http.Request) {
 	sess := sessionFrom(r)
 	u := sess.user
 	secret := r.PostFormValue("secret")
-	if u.MFAEnabled() || !secretRE.MatchString(secret) {
+	if u.TOTPEnabled() || !u.HasPassword() || !secretRE.MatchString(secret) {
 		s.redirect(w, r, "/profile", "error", s.l.T("mfa.error.setup_again"))
 		return
 	}
 	retry := func(key string) {
 		s.renderProfile(w, r, http.StatusBadRequest, s.l.T(key), map[string]any{"Setup": s.newSetup(u, secret)})
 	}
-	if !auth.VerifyPassword(u.PasswordHash, r.PostFormValue("current_password")) {
+	if ok, err := s.verifyPassword(r, u, r.PostFormValue("current_password")); err != nil {
+		s.serverError(w, r, err)
+		return
+	} else if !ok {
 		retry("profile.wrong_password")
 		return
 	}
@@ -288,16 +334,20 @@ func (s *Server) profileMFAEnable(w http.ResponseWriter, r *http.Request) {
 
 // verifyProfileAction checks the current password and a second factor.
 func (s *Server) verifyProfileAction(w http.ResponseWriter, r *http.Request) bool {
-	u := sessionFrom(r).user
+	sess := sessionFrom(r)
+	u := sess.user
 	if !u.MFAEnabled() {
 		s.redirect(w, r, "/profile", "error", s.l.T("mfa.not_enabled"))
 		return false
 	}
-	if !auth.VerifyPassword(u.PasswordHash, r.PostFormValue("current_password")) {
+	if ok, err := s.verifyPassword(r, u, r.PostFormValue("current_password")); err != nil {
+		s.serverError(w, r, err)
+		return false
+	} else if !ok {
 		s.renderProfile(w, r, http.StatusBadRequest, s.l.T("profile.wrong_password"), nil)
 		return false
 	}
-	_, ok, err := s.checkSecondFactor(r, u, r.PostFormValue("code"))
+	_, ok, err := s.checkSecondFactor(r, u, r.PostFormValue("code"), "sess:"+sess.tokenHash)
 	if err != nil {
 		s.serverError(w, r, err)
 		return false
@@ -311,7 +361,11 @@ func (s *Server) verifyProfileAction(w http.ResponseWriter, r *http.Request) boo
 
 func (s *Server) profileMFADisable(w http.ResponseWriter, r *http.Request) {
 	sess := sessionFrom(r)
-	if s.mfaRequired() {
+	if !sess.user.TOTPEnabled() {
+		s.redirect(w, r, "/profile", "error", s.l.T("mfa.not_enabled"))
+		return
+	}
+	if s.mfaRequired() && sess.user.Passkeys == 0 {
 		s.redirect(w, r, "/profile", "error", s.l.T("mfa.error.required"))
 		return
 	}
@@ -340,8 +394,9 @@ func (s *Server) profileMFARecovery(w http.ResponseWriter, r *http.Request) {
 	s.renderProfile(w, r, http.StatusOK, "", map[string]any{"RecoveryCodes": codes, "Notice": s.l.T("mfa.recovery_regenerated")})
 }
 
-// userResetMFA lets an administrator remove a user's authenticator, for
-// example after a lost phone. The user's sessions end.
+// userResetMFA lets an administrator remove a user's second factors
+// (authenticator app and passkeys), for example after a lost phone. The
+// user's sessions end.
 func (s *Server) userResetMFA(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.userOr404(w, r)
 	if !ok {
@@ -356,7 +411,7 @@ func (s *Server) userResetMFA(w http.ResponseWriter, r *http.Request) {
 	if u.ID == sessionFrom(r).user.ID {
 		keep = sessionFrom(r).tokenHash
 	}
-	if err := s.st.DisableTOTP(r.Context(), u.ID, keep); err != nil {
+	if err := s.st.ResetMFA(r.Context(), u.ID, keep); err != nil {
 		s.serverError(w, r, err)
 		return
 	}

@@ -254,7 +254,7 @@ func (s *Server) renderUsers(w http.ResponseWriter, r *http.Request, status int,
 	}
 	d := s.page(r, s.l.T("nav.users"), "users")
 	d.Error = errMsg
-	d.Data = map[string]any{"Users": list, "Form": form, "Roles": []string{store.RoleAdmin, store.RoleOperator, store.RoleViewer}}
+	d.Data = map[string]any{"Users": list, "Form": form, "Roles": []string{store.RoleAdmin, store.RoleOperator, store.RoleViewer}, "Sources": userSources}
 	s.render(w, r, status, "users", d)
 }
 
@@ -262,9 +262,19 @@ func (s *Server) userCreate(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	email := strings.TrimSpace(r.PostFormValue("email"))
 	role := r.PostFormValue("role")
+	source := r.PostFormValue("auth_source")
+	if source == "" {
+		source = store.AuthLocal
+	}
 	pw, pw2 := r.PostFormValue("password"), r.PostFormValue("password_confirm")
-	form := map[string]string{"name": name, "email": email, "role": role}
-	if msg := s.validateUserInput(name, email, pw, pw2, true); msg != "" {
+	form := map[string]string{"name": name, "email": email, "role": role, "auth_source": source}
+	if !store.ValidAuthSource(source) {
+		s.renderUsers(w, r, http.StatusBadRequest, s.l.T("validation.invalid_choice"), form)
+		return
+	}
+	// Accounts that sign in through the provider or directory have no
+	// password here; they are linked by email at their first sign-in.
+	if msg := s.validateUserInput(name, email, pw, pw2, source == store.AuthLocal); msg != "" {
 		s.renderUsers(w, r, http.StatusBadRequest, msg, form)
 		return
 	}
@@ -272,12 +282,15 @@ func (s *Server) userCreate(w http.ResponseWriter, r *http.Request) {
 		s.renderUsers(w, r, http.StatusBadRequest, s.l.T("user.error.invalid_role"), form)
 		return
 	}
-	hash, err := auth.HashPassword(pw)
-	if err != nil {
-		s.serverError(w, r, err)
-		return
+	hash := ""
+	if source == store.AuthLocal {
+		var err error
+		if hash, err = auth.HashPassword(pw); err != nil {
+			s.serverError(w, r, err)
+			return
+		}
 	}
-	_, err = s.st.CreateUser(r.Context(), store.User{Email: email, Name: name, PasswordHash: hash, Role: role})
+	_, err := s.st.CreateUser(r.Context(), store.User{Email: email, Name: name, PasswordHash: hash, Role: role, AuthSource: source})
 	if errors.Is(err, store.ErrDuplicate) {
 		s.renderUsers(w, r, http.StatusConflict, s.l.T("user.error.duplicate_email"), form)
 		return
@@ -286,7 +299,7 @@ func (s *Server) userCreate(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	s.audit(r, "user.create", email, "role="+role)
+	s.audit(r, "user.create", email, "role="+role+" source="+source)
 	s.redirect(w, r, "/users", "success", s.l.T("user.created", "email", email))
 }
 
@@ -323,8 +336,47 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 		member[id] = true
 	}
 	d := s.page(r, u.Name, "users")
-	d.Data = map[string]any{"U": u, "Roles": []string{store.RoleAdmin, store.RoleOperator, store.RoleViewer}, "Groups": groups, "Member": member}
+	d.Data = map[string]any{"U": u, "Roles": []string{store.RoleAdmin, store.RoleOperator, store.RoleViewer}, "Groups": groups, "Member": member,
+		"Sources": userSources}
 	s.render(w, r, http.StatusOK, "user", d)
+}
+
+// userSources are the sign-in sources in form order.
+var userSources = []string{store.AuthLocal, store.AuthOIDC, store.AuthLDAP}
+
+// userSource changes where a user signs in. Switching to a local account
+// creates a random password (shown once, like a reset); switching to the
+// provider or directory removes the password and links the account again at
+// the next sign-in. The user's sessions end.
+func (s *Server) userSource(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.userOr404(w, r)
+	if !ok {
+		return
+	}
+	back := "/users/" + strconv.FormatInt(u.ID, 10)
+	source := r.PostFormValue("auth_source")
+	if !store.ValidAuthSource(source) {
+		s.redirect(w, r, back, "error", s.l.T("validation.invalid_choice"))
+		return
+	}
+	if source == u.AuthSource {
+		s.redirect(w, r, back, "info", s.l.T("user.source_unchanged"))
+		return
+	}
+	if u.ID == sessionFrom(r).user.ID {
+		s.redirect(w, r, back, "error", s.l.T("user.error.source_self"))
+		return
+	}
+	if err := s.st.SetAuthSource(r.Context(), u.ID, source, ""); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.audit(r, "user.source_changed", u.Email, "from="+u.AuthSource+" to="+source)
+	if source != store.AuthLocal {
+		s.redirect(w, r, back, "success", s.l.T("user.source_changed", "source", s.l.T("user.source."+source)))
+		return
+	}
+	s.userResetPassword(w, r)
 }
 
 // wouldRemoveLastAdmin reports whether changing u leaves no active admin.
@@ -383,6 +435,10 @@ func (s *Server) userResetPassword(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if u.External() {
+		s.redirect(w, r, "/users/"+strconv.FormatInt(u.ID, 10), "error", s.l.T("user.error.external_password"))
+		return
+	}
 	pw := auth.RandomPassword()
 	hash, err := auth.HashPassword(pw)
 	if err != nil {
@@ -395,7 +451,7 @@ func (s *Server) userResetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "user.password_reset", u.Email, "")
 	d := s.page(r, u.Name, "users")
-	d.Data = map[string]any{"U": u, "Roles": []string{store.RoleAdmin, store.RoleOperator, store.RoleViewer}, "NewPassword": pw}
+	d.Data = map[string]any{"U": u, "Roles": []string{store.RoleAdmin, store.RoleOperator, store.RoleViewer}, "NewPassword": pw, "Sources": userSources}
 	s.render(w, r, http.StatusOK, "user", d)
 }
 

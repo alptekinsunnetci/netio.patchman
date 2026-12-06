@@ -52,6 +52,12 @@ func tx(key string, kv ...string) Text {
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
+// clientPlatform reports whether hosts of the platform are workstations
+// (Windows 10/11), which are often switched off.
+func clientPlatform(p string) bool {
+	return p == store.PlatformWindows10 || p == store.PlatformWindows11
+}
+
 func pct(part, whole int) float64 {
 	if whole == 0 {
 		return 0
@@ -154,16 +160,46 @@ func (e *env) run(check string) CheckResult {
 		if len(e.states) == 0 {
 			return result(OutcomeMissing, inv, nil, noStates)
 		}
-		seen := 0
+		// Windows 10/11 clients are measured against their own threshold.
+		var servers, serversSeen, clients, clientsSeen int
 		for _, h := range e.states {
-			if !h.LastSeenAt.Before(h.Day) {
-				seen++
+			reached := !h.LastSeenAt.Before(h.Day)
+			if clientPlatform(h.Platform) {
+				clients++
+				if reached {
+					clientsSeen++
+				}
+				continue
+			}
+			servers++
+			if reached {
+				serversSeen++
 			}
 		}
+		seen := serversSeen + clientsSeen
 		p := pct(seen, len(e.states))
 		m := []Metric{count("host_days", len(e.states)), count("host_days_reachable", seen), percent("coverage", p)}
-		if p < float64(e.cfg.ComplianceCoverageMin) {
-			return result(OutcomePartial, inv, m, tx("compliance.gap.coverage_low", "pct", pctText(p), "min", itoa(e.cfg.ComplianceCoverageMin)))
+		var gaps []Text
+		if clients == 0 {
+			if p < float64(e.cfg.ComplianceCoverageMin) {
+				gaps = append(gaps, tx("compliance.gap.coverage_low", "pct", pctText(p), "min", itoa(e.cfg.ComplianceCoverageMin)))
+			}
+		} else {
+			if servers > 0 {
+				ps := pct(serversSeen, servers)
+				m = append(m, count("server_host_days", servers), percent("coverage_servers", ps))
+				if ps < float64(e.cfg.ComplianceCoverageMin) {
+					gaps = append(gaps, tx("compliance.gap.coverage_low", "pct", pctText(ps), "min", itoa(e.cfg.ComplianceCoverageMin)))
+				}
+			}
+			pc := pct(clientsSeen, clients)
+			m = append(m, count("client_host_days", clients), percent("coverage_clients", pc))
+			if pc < float64(e.cfg.ComplianceClientCoverageMin) {
+				gaps = append(gaps, tx("compliance.gap.client_coverage_low", "pct", pctText(pc), "min", itoa(e.cfg.ComplianceClientCoverageMin)))
+			}
+		}
+		if len(gaps) > 0 {
+			return result(OutcomePartial, inv, m, gaps...)
 		}
 		return result(OutcomeSufficient, inv, m)
 

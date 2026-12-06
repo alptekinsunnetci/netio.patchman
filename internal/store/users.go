@@ -38,7 +38,34 @@ type User struct {
 	// (no groups: no hosts). Administrators are never limited.
 	GroupScoped bool
 	GroupIDs    []int64
+	// AuthSource is where the user signs in: AuthLocal (password),
+	// AuthOIDC (identity provider) or AuthLDAP (directory). ExternalID is
+	// the stable id there ("" until the first sign-in of a prepared account).
+	AuthSource string
+	ExternalID string
+	// Passkeys is the number of registered passkeys (second factor).
+	Passkeys int
 }
+
+// Sign-in sources.
+const (
+	AuthLocal = "local"
+	AuthOIDC  = "oidc"
+	AuthLDAP  = "ldap"
+)
+
+// ValidAuthSource reports whether s is a known sign-in source.
+func ValidAuthSource(s string) bool { return s == AuthLocal || s == AuthOIDC || s == AuthLDAP }
+
+// External reports whether the user signs in through OIDC or LDAP.
+func (u User) External() bool { return u.AuthSource == AuthOIDC || u.AuthSource == AuthLDAP }
+
+// HasPassword reports whether the user signs in with a password the
+// server checks (local) or the directory checks (LDAP).
+func (u User) HasPassword() bool { return u.AuthSource != AuthOIDC }
+
+// TOTPEnabled reports whether an authenticator app is set up.
+func (u User) TOTPEnabled() bool { return u.TOTPSecret != "" }
 
 // Limited reports whether the user only sees the hosts of some groups.
 func (u User) Limited() bool { _, ok := u.Scope(); return ok }
@@ -57,8 +84,9 @@ func (s *Store) SetUserLocale(ctx context.Context, id int64, locale string) erro
 	return err
 }
 
-// MFAEnabled reports whether the user signs in with a second factor.
-func (u User) MFAEnabled() bool { return u.TOTPSecret != "" }
+// MFAEnabled reports whether the user signs in with a second factor: an
+// authenticator app or a passkey.
+func (u User) MFAEnabled() bool { return u.TOTPSecret != "" || u.Passkeys > 0 }
 
 // CanOperate reports whether the user may start jobs and change findings.
 func (u User) CanOperate() bool { return u.Role == RoleAdmin || u.Role == RoleOperator }
@@ -66,13 +94,15 @@ func (u User) CanOperate() bool { return u.Role == RoleAdmin || u.Role == RoleOp
 // IsAdmin reports whether the user is an administrator.
 func (u User) IsAdmin() bool { return u.Role == RoleAdmin }
 
-const userCols = `id, email, name, password_hash, role, disabled, created_at, last_login_at, password_changed_at, totp_secret, totp_enabled_at, locale, group_scoped`
+const userCols = `id, email, name, password_hash, role, disabled, created_at, last_login_at, password_changed_at, totp_secret, totp_enabled_at, locale, group_scoped,
+	auth_source, external_id, (SELECT COUNT(*) FROM user_passkeys pk WHERE pk.user_id = users.id)`
 
 func scanUser(row interface{ Scan(...any) error }) (User, error) {
 	var u User
 	var disabled, scoped int
 	var created, lastLogin, changed, totpAt int64
-	err := row.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Role, &disabled, &created, &lastLogin, &changed, &u.TOTPSecret, &totpAt, &u.Locale, &scoped)
+	err := row.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Role, &disabled, &created, &lastLogin, &changed, &u.TOTPSecret, &totpAt, &u.Locale, &scoped,
+		&u.AuthSource, &u.ExternalID, &u.Passkeys)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
@@ -114,15 +144,35 @@ func replaceRecoveryCodes(ctx context.Context, tx *Tx, id int64, hashes []string
 	return nil
 }
 
-// DisableTOTP turns off two-factor authentication, removes recovery codes and
-// ends the user's sessions except keepSessionHash ("" ends all).
+// DisableTOTP turns off the authenticator app and ends the user's sessions
+// except keepSessionHash ("" ends all). The recovery codes go with the last
+// second factor: they stay while passkeys remain.
 func (s *Store) DisableTOTP(ctx context.Context, id int64, keepSessionHash string) error {
 	return s.tx(ctx, func(tx *Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET totp_secret = '', totp_enabled_at = 0, totp_last_step = 0 WHERE id = ?`, id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = ?`, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = ?
+			AND NOT EXISTS (SELECT 1 FROM user_passkeys WHERE user_id = ?)`, id, id); err != nil {
 			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, id, keepSessionHash)
+		return err
+	})
+}
+
+// ResetMFA removes every second factor of a user (authenticator app,
+// passkeys, recovery codes) and ends the sessions except keepSessionHash.
+func (s *Store) ResetMFA(ctx context.Context, id int64, keepSessionHash string) error {
+	return s.tx(ctx, func(tx *Tx) error {
+		for _, q := range []string{
+			`UPDATE users SET totp_secret = '', totp_enabled_at = 0, totp_last_step = 0 WHERE id = ?`,
+			`DELETE FROM user_passkeys WHERE user_id = ?`,
+			`DELETE FROM user_recovery_codes WHERE user_id = ?`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, id); err != nil {
+				return err
+			}
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, id, keepSessionHash)
 		return err
@@ -164,6 +214,25 @@ func (s *Store) CountUsers(ctx context.Context) (int, error) {
 	return n, err
 }
 
+// CountUsersBySource returns the number of users per sign-in source.
+func (s *Store) CountUsersBySource(ctx context.Context) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT auth_source, COUNT(*) FROM users GROUP BY auth_source`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var src string
+		var n int
+		if err := rows.Scan(&src, &n); err != nil {
+			return nil, err
+		}
+		out[src] = n
+	}
+	return out, rows.Err()
+}
+
 // CountActiveAdmins returns the number of enabled administrators.
 func (s *Store) CountActiveAdmins(ctx context.Context) (int, error) {
 	var n int
@@ -171,13 +240,70 @@ func (s *Store) CountActiveAdmins(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// CreateUser inserts a user and returns its ID.
+// CreateUser inserts a user and returns its ID. An empty AuthSource is local.
 func (s *Store) CreateUser(ctx context.Context, u User) (int64, error) {
 	n := now()
+	src := u.AuthSource
+	if src == "" {
+		src = AuthLocal
+	}
+	changed := n
+	if src != AuthLocal {
+		changed = 0
+	}
 	id, err := insertID(ctx, s.db,
-		`INSERT INTO users (email, name, password_hash, role, disabled, created_at, password_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		strings.TrimSpace(u.Email), strings.TrimSpace(u.Name), u.PasswordHash, u.Role, boolInt(u.Disabled), n, n)
+		`INSERT INTO users (email, name, password_hash, role, disabled, created_at, password_changed_at, auth_source, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		strings.TrimSpace(u.Email), strings.TrimSpace(u.Name), u.PasswordHash, u.Role, boolInt(u.Disabled), n, changed, src, u.ExternalID)
 	return id, uniqueErr(err)
+}
+
+// UserByExternal returns the user an identity provider or directory account
+// is linked to.
+func (s *Store) UserByExternal(ctx context.Context, source, externalID string) (User, error) {
+	if externalID == "" {
+		return User{}, ErrNotFound
+	}
+	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE auth_source = ? AND external_id = ?`, source, externalID))
+	if err != nil {
+		return u, err
+	}
+	u.GroupIDs, err = s.userGroupIDs(ctx, u.ID)
+	return u, err
+}
+
+// LinkExternal records the external id of a prepared account at its first
+// sign-in. It fails with ErrDuplicate when another account has that id.
+func (s *Store) LinkExternal(ctx context.Context, id int64, source, externalID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET auth_source = ?, external_id = ?, password_hash = '' WHERE id = ?`, source, externalID, id)
+	return uniqueErr(err)
+}
+
+// SetAuthSource changes where a user signs in. Switching to an external
+// source removes the password and the link to a former account there; the
+// user's sessions end (except keepSessionHash). Switching to local needs a
+// password set afterwards.
+func (s *Store) SetAuthSource(ctx context.Context, id int64, source, keepSessionHash string) error {
+	return s.tx(ctx, func(tx *Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET auth_source = ?, external_id = '', password_hash = CASE WHEN CAST(? AS TEXT) = 'local' THEN password_hash ELSE '' END
+			WHERE id = ?`, source, source, id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, id, keepSessionHash)
+		return err
+	})
+}
+
+// SyncExternal applies what the identity provider or directory says about a
+// user at sign-in: name, email and, when mapped, role and host groups
+// (scoped nil leaves the group limit as it is).
+func (s *Store) SyncExternal(ctx context.Context, id int64, name, email, role string, scoped *bool, groupIDs []int64) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE users SET name = ?, email = ?, role = ? WHERE id = ?`, strings.TrimSpace(name), strings.TrimSpace(email), role, id); err != nil {
+		return uniqueErr(err)
+	}
+	if scoped == nil {
+		return nil
+	}
+	return s.SetUserGroups(ctx, id, *scoped && role != RoleAdmin, groupIDs)
 }
 
 // ErrDuplicate is returned on unique constraint violations.

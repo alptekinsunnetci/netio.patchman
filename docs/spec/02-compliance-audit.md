@@ -210,7 +210,7 @@ alır; `CheckResult{Metrics, Outcome, EvidenceIDs, Gaps}` döndürür. Örnekler
 | Ölçü | Kaynak | Çıktı |
 |---|---|---|
 | `inventory.completeness` | `evidence_host_states` | platform kırılımlı varlık sayısı, raporlamayan sunucular |
-| `agent.coverage` | host states (`last_seen`) | dönem içinde erişilemeyen gün oranı |
+| `agent.coverage` | host states (`last_seen`) | dönem içinde erişilemeyen gün oranı; Windows 10/11 istemcileri ayrı eşikle (`compliance.client_coverage_min`, varsayılan %70) |
 | `patch.security_applied` | `patch_applied/failed` kanıtları | uygulanan/başarısız güvenlik güncellemeleri, platforma göre |
 | `vuln.sla_compliance` | `vuln_detected/resolved` + `store.SLA` | SLA içinde kapatılan oran, geciken bulgular |
 | `vuln.kev_overdue` | bulgu kanıtları + KEV | CISA son tarihi geçmiş açık KEV |

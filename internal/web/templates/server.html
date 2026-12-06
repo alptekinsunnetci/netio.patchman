@@ -65,6 +65,7 @@
   <a class="tab{{if eq $d.Tab "packages"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=packages">{{t "server.tab.packages"}} <span class="tab__count">{{$h.PackageCount}}</span></a>
   <a class="tab{{if eq $d.Tab "watched"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=watched">{{t "server.tab.watched"}} <span class="tab__count">{{$d.WatchedCount}}</span></a>
   <a class="tab{{if eq $d.Tab "software"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=software">{{t "server.tab.software"}}</a>
+  {{if or $d.ContainersSupported $d.ContainerCount}}<a class="tab{{if eq $d.Tab "containers"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=containers">{{t "server.tab.containers"}} <span class="tab__count">{{$d.ContainerCount}}</span></a>{{end}}
   <a class="tab{{if eq $d.Tab "health"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=health">{{t "server.tab.health"}}</a>
   <a class="tab{{if eq $d.Tab "jobs"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=jobs">{{t "server.tab.jobs"}}</a>
   <a class="tab{{if eq $d.Tab "info"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=info">{{t "server.tab.info"}}</a>
@@ -177,6 +178,8 @@
   <input type="hidden" name="tab" value="packages">
   <input class="field__input" type="search" name="q" value="{{$d.Q}}" placeholder="{{t "package.search_placeholder"}}" aria-label="{{t "common.search"}}">
   <button class="button" type="submit">{{t "common.search"}}</button>
+  <a class="button button--ghost" href="/servers/{{$h.ID}}/sbom?format=cyclonedx" title="{{t "sbom.host_hint"}}">{{template "icon" "download"}}{{t "sbom.cyclonedx"}}</a>
+  <a class="button button--ghost" href="/servers/{{$h.ID}}/sbom?format=spdx" title="{{t "sbom.host_hint"}}">{{template "icon" "download"}}{{t "sbom.spdx"}}</a>
 </form>
 <section class="panel panel--flush">
   {{if $d.Packages}}
@@ -344,7 +347,49 @@
   </div>
 </section>
 {{template "pager" $d.Pager}}
-{{end}}{{else if eq $d.Tab "software"}}
+{{end}}{{else if eq $d.Tab "containers"}}
+<p class="alert alert--info">{{t "containers.about"}}{{if not $d.ContainersSupported}} {{t "containers.not_supported"}}{{end}}</p>
+{{range $d.Images}}{{$im := .}}
+<section class="panel panel--flush">
+  <div class="panel__head">
+    <h2 class="panel__title">{{range $i, $c := .Containers}}{{if $i}}, {{end}}{{$c.Name}}{{end}}</h2>
+    {{template "sevcounts" .Vulns}}
+  </div>
+  <dl class="dl dl--padded">
+    <dt>{{t "containers.field.image"}}</dt><dd>{{range $i, $c := .Containers}}{{if $i}}<br>{{end}}<span class="mono">{{or $c.Image $im.ShortID}}</span> <span class="muted">({{$c.Runtime}}, <span class="mono">{{$c.ShortID}}</span>)</span>{{end}}<div class="cell-sub mono">{{.ID}}</div></dd>
+    <dt>{{t "host.field.os"}}</dt><dd>{{if .OSName}}{{.OSName}}{{else if .OSID}}{{.OSID}} {{.OSVersionID}}{{else}}<span class="muted">{{t "common.unknown"}}</span>{{end}}</dd>
+    <dt>{{t "containers.field.packages"}}</dt><dd>{{.PackageCount}}{{if .PackageManager}} <span class="muted">({{.PackageManager}})</span>{{end}}</dd>
+    <dt>{{t "containers.field.scan"}}</dt><dd>{{if .Error}}<span class="pill pill--warning">{{t "containers.unreadable"}}</span> <span class="mono cell-sub" lang="en">{{.Error}}</span>{{else if .Ecosystem}}{{t "containers.scanned" "ecosystem" .Ecosystem}}{{if not .ScannedAt.IsZero}} · {{datetime .ScannedAt}}{{end}}{{else if .ScannedAt.IsZero}}<span class="muted">{{t "containers.pending"}}</span>{{else}}<span class="muted">{{t "containers.unsupported_os"}}</span>{{end}}</dd>
+  </dl>
+  {{with index $d.ImageFindings .ID}}
+  <details class="details details--table"{{if lt (len .) 11}} open{{end}}>
+    <summary>{{t "containers.findings" "count" $im.Total}}</summary>
+    <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>{{t "vuln.field.cve_id"}}</th><th>{{t "vuln.field.severity"}}</th><th class="num">{{t "vuln.field.cvss_score"}}</th><th>{{t "vuln.field.affected_package"}}</th><th>{{t "vuln.field.installed_version"}}</th><th>{{t "vuln.field.fixed_version"}}</th><th>{{t "vuln.field.first_detected"}}</th></tr></thead>
+      <tbody>
+      {{range .}}
+      <tr>
+        <td><a class="mono" href="/vulnerabilities/{{.CVEID}}">{{.CVEID}}</a> {{if .KnownExploited}}{{template "kev"}}{{end}}{{if .Title}}<div class="cell-sub" lang="en">{{truncate .Title 90}}</div>{{end}}</td>
+        <td>{{template "sev" .Severity}}</td>
+        <td class="num mono">{{cvss .CVSSScore}}</td>
+        <td class="mono">{{.PackageName}}</td>
+        <td class="mono">{{.InstalledVersion}}</td>
+        <td>{{if .FixedVersion}}<span class="mono">{{.FixedVersion}}</span>{{else}}<span class="muted">{{t "vuln.fix_not_available"}}</span>{{end}}</td>
+        <td><time datetime="{{iso .FirstDetectedAt}}">{{date .FirstDetectedAt}}</time></td>
+      </tr>
+      {{end}}
+      </tbody>
+    </table>
+    </div>
+    {{with index $d.ImageMore $im.ID}}<p class="muted panel__foot">{{t "containers.more" "count" .}}</p>{{end}}
+  </details>
+  {{end}}
+</section>
+{{else}}
+<section class="panel">{{template "empty" (t "containers.empty")}}</section>
+{{end}}
+{{else if eq $d.Tab "software"}}
 <section class="panel panel--flush">
   <div class="panel__head">
     <h2 class="panel__title">{{t "software.host_title"}}</h2>

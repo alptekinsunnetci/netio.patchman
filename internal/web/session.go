@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"netio.patchman/internal/auth"
+	"netio.patchman/internal/sso"
 	"netio.patchman/internal/store"
 	"netio.patchman/internal/timeutil"
 )
@@ -107,7 +109,9 @@ func (s *Server) require(min role) func(http.HandlerFunc) http.Handler {
 					return
 				}
 			}
-			if s.mfaRequired() && !sess.user.MFAEnabled() && !mfaAllowed(r.URL.Path) {
+			// OIDC accounts use the provider's multi-factor sign-in; they
+			// have no local password to set up a second factor with.
+			if s.mfaRequired() && !sess.user.MFAEnabled() && sess.user.AuthSource != store.AuthOIDC && !mfaAllowed(r.URL.Path) {
 				s.redirect(w, r, "/profile#mfa", "error", s.l.T("mfa.required_notice"))
 				return
 			}
@@ -197,7 +201,9 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := s.page(r, s.l.T("login.title"), "")
-	d.Data = map[string]any{"Next": r.URL.Query().Get("next"), "Email": ""}
+	data := map[string]any{"Next": r.URL.Query().Get("next"), "Email": ""}
+	s.ssoLoginData(r, data)
+	d.Data = data
 	s.render(w, r, http.StatusOK, "login", d)
 }
 
@@ -209,7 +215,9 @@ func (s *Server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, key string) {
 		d := s.page(r, s.l.T("login.title"), "")
 		d.Error = s.l.T(key)
-		d.Data = map[string]any{"Next": next, "Email": email}
+		data := map[string]any{"Next": next, "Email": email}
+		s.ssoLoginData(r, data)
+		d.Data = data
 		s.render(w, r, status, "login", d)
 	}
 	if !s.sameOrigin(r) {
@@ -222,6 +230,33 @@ func (s *Server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := s.st.UserByEmail(r.Context(), email)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.serverError(w, r, err)
+		return
+	}
+	// Directory sign-in: names the dashboard does not know and directory
+	// accounts go to LDAP; local accounts never do.
+	if cfg := s.identity(r.Context()); cfg.LDAP.Ready() && (err != nil || u.AuthSource == store.AuthLDAP) {
+		lerr := s.loginLDAP(w, r, cfg, email, password, next)
+		if lerr == nil {
+			s.limiter.Reset(emailKey)
+			return
+		}
+		key, status := "login.invalid", http.StatusUnauthorized
+		switch {
+		case errors.Is(lerr, sso.ErrNoEmail):
+			key = "sso.error.no_email"
+		case sso.IsProviderError(lerr):
+			key, status = "sso.error.provider", http.StatusBadGateway
+			s.logger.Warn(s.l.T("log.sso.provider_failed"), slog.String("source", "ldap"), slog.String("error", lerr.Error()))
+		default:
+			s.limiter.Fail("ip:" + ip)
+			s.limiter.Fail(emailKey)
+		}
+		_ = s.st.Audit(r.Context(), store.AuditEntry{Action: "auth.login_failed", Target: email, Details: "source=ldap", IP: ip})
+		fail(status, key)
+		return
+	}
 	if err != nil {
 		auth.VerifyDummy(password)
 	}
@@ -342,6 +377,10 @@ func (s *Server) profilePassword(w http.ResponseWriter, r *http.Request) {
 	sess := sessionFrom(r)
 	cur, pw, pw2 := r.PostFormValue("current_password"), r.PostFormValue("password"), r.PostFormValue("password_confirm")
 	fail := func(msg string) { s.renderProfile(w, r, http.StatusBadRequest, msg, nil) }
+	if sess.user.External() {
+		fail(s.l.T("profile.managed_externally"))
+		return
+	}
 	if !auth.VerifyPassword(sess.user.PasswordHash, cur) {
 		fail(s.l.T("profile.wrong_password"))
 		return
@@ -370,7 +409,7 @@ func (s *Server) profilePassword(w http.ResponseWriter, r *http.Request) {
 // fleetWidePath reports pages that concern every host (schedules, agent
 // enrollment and versions): group-limited users cannot open them.
 func fleetWidePath(p string) bool {
-	for _, prefix := range []string{"/schedules", "/agents", "/rollouts"} {
+	for _, prefix := range []string{"/schedules", "/agents", "/rollouts", "/risk-rules"} {
 		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			return true
 		}

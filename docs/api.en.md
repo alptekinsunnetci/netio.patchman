@@ -52,6 +52,8 @@ update jobs. Back to the [README](../README.md).
 | GET | `/api/v1/hosts/{id}/software` | Recognized software on the host (product, release series, version, package, service state) and the service list (`services_known` false: the agent does not report services) |
 | GET | `/api/v1/software` | Software in the fleet. Filters: `software` (product id, e.g. `nginx`, `php`), `cycle` (e.g. `8.2`) |
 | GET | `/api/v1/eol` | Support status of operating systems and software (`status`: `supported`, `soon`, `eol`, `unknown`; `distro_supported`: the distribution still maintains it) |
+| GET | `/api/v1/hosts/{id}/sbom` | Software bill of materials of the host's packages: `format=cyclonedx` (default; CycloneDX 1.6 JSON with purls and the host's unresolved vulnerabilities with their triage state in `analysis`) or `format=spdx` (SPDX 2.3 JSON). Recorded in the audit log |
+| GET | `/api/v1/hosts/{id}/containers` | Running containers by image (agent 1.2.0+, Linux): per image `id`, `os_id`, `os_version_id`, `os_name`, `package_manager`, `package_count`, `ecosystem` (empty: not matched), `error`, `scanned_at`, `vulnerabilities` (counts per severity and `known_exploited`), `containers[]` (`id`, `name`, `image`, `runtime`, `first_seen_at`, `last_seen_at`) and `findings[]` (`cve_id`, `title`, `severity`, `cvss_score`, `known_exploited`, `package`, `installed_version`, `fixed_version`, `first_detected_at`) |
 | GET | `/api/v1/hosts/{id}/score` | Security score (`score`, `band`), total deduction and details per criterion (`categories`). `score: null` before the first computation |
 | GET | `/api/v1/hosts/{id}/health` | Resource monitoring: current state of the checks and built-in limits (`checks`: `key`, `name`, `type`, `builtin`, `ok`, `value`, `since`, `checked_at`), number failing (`failing`) and the latest resource sample (`resources`: `cpus`, `cpu_percent` (average over the sampling interval, agent 1.0.2+), `load`, `memory_total`, `memory_available`, `swap_total`, `swap_free`, `disks[]` in bytes; `resources_at`) |
 | GET | `/api/v1/drift` | Deviations from server standards. Filters: `standard`, `host`, `group`. Every record has the rule (`kind`, `subject_type`, `subject`, `expected`), what was found (`found`), `first_seen` and, if any, a suggested update (`suggested_update`) |
@@ -103,6 +105,9 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
 
 # Download the latest version of a compliance report as JSON
 curl -s -H "Authorization: Bearer $KEY" "$BASE/api/v1/compliance/reports/3/versions/0" -o report.json
+
+# CycloneDX SBOM of a host
+curl -s -H "Authorization: Bearer $KEY" "$BASE/api/v1/hosts/12/sbom?format=cyclonedx" -o web-01.cdx.json
 
 # Update specific packages
 curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \

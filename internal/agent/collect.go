@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,6 +56,8 @@ type Collector struct {
 	PM           string
 	RefreshLists bool
 	StateDir     string
+	// Containers enables container scanning (see CollectContainers).
+	Containers bool
 }
 
 // Inventory is what one collection run found.
@@ -71,6 +74,9 @@ type Inventory struct {
 	ServiceList []protocol.Service
 	// Products are software installs outside the package manager.
 	Products []protocol.Product
+	// Containers and ContainerImages: see protocol.Report.
+	Containers      []protocol.Container
+	ContainerImages []protocol.ContainerImage
 }
 
 // Collect gathers packages, pending updates, the reboot flag and services
@@ -93,8 +99,17 @@ func (c Collector) Collect(ctx context.Context) Inventory {
 	if err != nil {
 		errs = append(errs, "services: "+err.Error())
 	}
-	return Inventory{Packages: pkgs, Updates: updates, Reboot: reboot || kernelPending, Services: services, Errors: errs, KernelPatch: kp, ServiceList: list,
+	inv := Inventory{Packages: pkgs, Updates: updates, Reboot: reboot || kernelPending, Services: services, KernelPatch: kp, ServiceList: list,
 		Products: ProbeProducts(ctx)}
+	if c.Containers && ContainersSupported() {
+		var cerrs []string
+		inv.Containers, inv.ContainerImages, cerrs = CollectContainers(ctx)
+		for _, e := range cerrs {
+			errs = append(errs, "containers: "+e)
+		}
+	}
+	inv.Errors = errs
+	return inv
 }
 
 // PendingUpdates lists pending updates without refreshing the package lists.
@@ -530,6 +545,11 @@ func apkPackages(path string) ([]protocol.Package, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return parseApkInstalled(f)
+}
+
+// parseApkInstalled parses an apk database (lib/apk/db/installed).
+func parseApkInstalled(f io.Reader) ([]protocol.Package, error) {
 	var pkgs []protocol.Package
 	var cur protocol.Package
 	flush := func() {

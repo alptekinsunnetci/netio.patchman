@@ -6,7 +6,7 @@
 <header class="pagehead">
   <div>
     <h1 class="pagehead__title">{{$u.Name}}</h1>
-    <p class="pagehead__sub">{{$u.Email}} · {{roleLabel $u.Role}}</p>
+    <p class="pagehead__sub">{{$u.Email}} · {{roleLabel $u.Role}} · {{t (printf "user.source.%s" $u.AuthSource)}}</p>
   </div>
 </header>
 
@@ -44,16 +44,24 @@
     <dl class="dl">
       <dt>{{t "user.field.created_at"}}</dt><dd>{{datetime $u.CreatedAt}}</dd>
       <dt>{{t "user.field.last_login"}}</dt><dd>{{if $u.LastLoginAt.IsZero}}{{t "time.never"}}{{else}}{{datetime $u.LastLoginAt}}{{end}}</dd>
-      <dt>{{t "user.field.password_changed"}}</dt><dd>{{datetime $u.PasswordChangedAt}}</dd>
-      <dt>{{t "mfa.title"}}</dt><dd>{{if $u.MFAEnabled}}<span class="pill pill--succeeded">{{t "mfa.status_on"}}</span> <span class="muted">{{datetime $u.TOTPEnabledAt}}</span>{{else}}<span class="pill pill--muted">{{t "mfa.status_off"}}</span>{{end}}</dd>
+      <dt>{{t "user.field.source"}}</dt><dd>{{t (printf "user.source.%s" $u.AuthSource)}}{{if $u.External}}<div class="cell-sub mono">{{if $u.ExternalID}}{{$u.ExternalID}}{{else}}{{t "user.not_linked"}}{{end}}</div>{{end}}</dd>
+      {{if not $u.External}}<dt>{{t "user.field.password_changed"}}</dt><dd>{{datetime $u.PasswordChangedAt}}</dd>{{end}}
+      <dt>{{t "mfa.title"}}</dt><dd>{{if eq $u.AuthSource "oidc"}}<span class="muted">{{t "mfa.by_provider"}}</span>{{else if $u.MFAEnabled}}<span class="pill pill--succeeded">{{t "mfa.status_on"}}</span>{{if $u.TOTPEnabled}} <span class="muted">{{datetime $u.TOTPEnabledAt}}</span>{{end}}{{if $u.Passkeys}} <span class="muted">· {{t "passkey.count" "count" $u.Passkeys}}</span>{{end}}{{else}}<span class="pill pill--muted">{{t "mfa.status_off"}}</span>{{end}}</dd>
     </dl>
     <div class="button-row">
-      <form method="post" action="/users/{{$u.ID}}/reset-password" data-confirm="{{t "user.reset_confirm"}}">{{template "csrf" $root}}<button class="button" type="submit">{{t "user.reset_password"}}</button></form>
+      {{if not $u.External}}<form method="post" action="/users/{{$u.ID}}/reset-password" data-confirm="{{t "user.reset_confirm"}}">{{template "csrf" $root}}<button class="button" type="submit">{{t "user.reset_password"}}</button></form>{{end}}
       {{if $u.MFAEnabled}}<form method="post" action="/users/{{$u.ID}}/reset-mfa" data-confirm="{{t "mfa.reset_confirm" "email" $u.Email}}">{{template "csrf" $root}}<button class="button" type="submit">{{t "mfa.reset"}}</button></form>{{end}}
       {{if ne $u.ID $root.User.ID}}
       <form method="post" action="/users/{{$u.ID}}/delete" data-confirm="{{t "user.delete_confirm" "email" $u.Email}}">{{template "csrf" $root}}<button class="button button--danger" type="submit">{{t "user.delete"}}</button></form>
       {{end}}
     </div>
+    <form class="form form--row" method="post" action="/users/{{$u.ID}}/source" data-confirm="{{t "user.source_confirm"}}">
+      {{template "csrf" $root}}
+      <label class="field"><span class="field__label">{{t "user.change_source"}}</span>
+        <select class="field__input" name="auth_source">{{range $d.Sources}}<option value="{{.}}"{{if eq $u.AuthSource .}} selected{{end}}>{{t (printf "user.source.%s" .)}}</option>{{end}}</select></label>
+      <div class="field field--end"><button class="button" type="submit">{{t "common.save"}}</button></div>
+    </form>
+    <p class="field__hint">{{t "user.change_source_hint"}}</p>
   </section>
 </div>
 {{end}}

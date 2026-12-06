@@ -107,6 +107,7 @@ Geçişten önceki hale dönmek için `-in` ile aktarılan eski dosyayı (`/data
 
 - Ortam değişkenleri yalnızca ilk değerdir: panelde bir kez kaydedilen değer ortam değişkeninin yerine geçer. **Ortam değişkenlerine dön** düğmesi paneldeki değerleri siler.
 - SMTP parolası veritabanında saklanır, sayfada hiçbir zaman gösterilmez ve denetim kaydına yazılmaz. Veritabanı yedeklerini buna göre koruyun.
+- **Sistem Ayarları → Oturum açma** (OpenID Connect ve LDAP/Active Directory, bkz. [kullanim.md](kullanim.md#tek-oturum-açma-oidc-ve-ldapactive-directory)) OIDC istemci gizli anahtarını ve LDAP hizmet hesabı parolasını aynı şekilde saklar. OIDC yönlendirme adresi ve geçiş anahtarları sunucu adresinden oluşturulur: bunu kullanıcıların açtığı HTTPS adresi yapın (ör. `https://patchman.your-domain`). Sunucu, kimlik sağlayıcıya (HTTPS) ve dizine (`ldaps://` ya da StartTLS ile `ldap://`) erişebilmelidir.
 - Sunucu adresi değiştiğinde yeni kurulum komutları ve e-posta bağlantıları yeni adresi kullanır. Kurulu ajanlar `/etc/netio-patchman/agent.env` dosyasındaki adresle bağlanmaya devam eder; adres gerçekten taşındıysa bu dosyadaki `PATCHMAN_SERVER_URL` değerini güncelleyip ajanı yeniden başlatın.
 - Saat dilimi değiştiğinde zamanlanmış güncellemelerin bir sonraki çalışma zamanı yeni dilime göre yeniden hesaplanır.
 - Panel, sunucu adresi HTTPS olsa bile başka bir adresten (ör. `http://localhost:8080`) erişimde çalışmaya devam eder; böylece yanlış girilen bir adres yönetici erişimini kesmez.
@@ -227,6 +228,7 @@ Kayıt anahtarını süreli ve kullanım sınırlı oluşturup Ansible, Puppet v
 | `PATCHMAN_REMOTE_UPDATES` | `true` | `false` ise panelden başlatılan paket güncelleme işleri bu sunucuda çalıştırılmaz |
 | `PATCHMAN_AUTO_UPDATE` | `true` | `false` ise ajan kendini otomatik olarak güncellemez (sürüm sabitleme) |
 | `PATCHMAN_WINGET` | `true` | Windows: üçüncü taraf program güncellemelerini winget ile listeler ve kurar (kurulumda `-DisableWinget`) |
+| `PATCHMAN_CONTAINERS` | `true` | Linux: çalışan Docker/Podman konteynerlerini listeler, imajlarının paketlerini açık eşleştirmesi için okur (salt okuma, konteyner içinde komut çalışmaz; RPM tabanlı imajlar için sunucuda `rpm` gerekir) |
 | `PATCHMAN_REFRESH_PACKAGE_LISTS` | `true` | Paket listelerini en fazla 6 saatte bir yeniler (`apt-get update`, `zypper refresh`, `apk update`) |
 | `PATCHMAN_CA_FILE` | — | Ek CA sertifikası |
 | `PATCHMAN_UPDATE_KEYS` | — | Ajan güncellemelerinin imzalanması gereken açık anahtarlar (virgülle ayrılmış). Tanımlıysa ajan yalnızca bu anahtarlardan biriyle imzalanmış, daha yeni sürümleri kurar (bkz. [İmzalı ajan güncellemeleri](#i̇mzalı-ajan-güncellemeleri)) |
@@ -518,7 +520,7 @@ Tüm yöneticilerin parolası unutulduysa:
 docker compose exec server netio-patchman-server reset-password -email yonetici@your-domain
 ```
 
-Komut, yeni bir parola üretip ekrana yazar ve hesabı etkinleştirir.
+Komut, yeni bir parola üretip ekrana yazar ve hesabı etkinleştirir. OIDC veya LDAP ile giren bir hesap bu parolayla yerel hesaba dönüşür (sağlayıcı ya da dizin erişilemezken acil erişim); oturumları kapanır.
 
 İki adımlı doğrulaması açık bir yönetici doğrulayıcı uygulamasına ve yedek kodlarına erişemiyorsa:
 
@@ -526,7 +528,7 @@ Komut, yeni bir parola üretip ekrana yazar ve hesabı etkinleştirir.
 docker compose exec server netio-patchman-server reset-mfa -email yonetici@your-domain
 ```
 
-Komut, kullanıcının doğrulayıcısını ve yedek kodlarını kaldırır, oturumlarını kapatır. Kullanıcı yalnızca parolayla giriş yapıp doğrulamayı yeniden tanımlar. “Zorunlu” ayarı açıksa ilk girişte Profilim sayfasına yönlendirilir.
+Komut, kullanıcının doğrulayıcısını, geçiş anahtarlarını ve yedek kodlarını kaldırır, oturumlarını kapatır. Kullanıcı yalnızca parolayla giriş yapıp doğrulamayı yeniden tanımlar. “Zorunlu” ayarı açıksa ilk girişte Profilim sayfasına yönlendirilir.
 
 ## 8. İnternet erişimi olmayan ortamlar
 

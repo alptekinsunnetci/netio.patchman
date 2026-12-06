@@ -44,7 +44,7 @@ func (s *Store) ExpireAcceptedRisks(ctx context.Context, at time.Time) ([]Expire
 		}
 		rows.Close()
 		for _, id := range ids {
-			if _, err := tx.ExecContext(ctx, `UPDATE findings SET status = 'open', status_note = '', status_changed_by = NULL, status_expires_at = 0 WHERE id = ?`, id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE findings SET status = 'open', status_note = '', status_changed_by = NULL, status_expires_at = 0, risk_rule_id = NULL WHERE id = ?`, id); err != nil {
 				return err
 			}
 		}

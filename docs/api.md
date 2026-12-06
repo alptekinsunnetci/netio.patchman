@@ -45,6 +45,8 @@ netio.patchman'deki sunucu, güvenlik açığı, güncelleme ve iş verilerini b
 | GET | `/api/v1/hosts/{id}/software` | Sunucudaki tanınan yazılımlar (ürün, seri, sürüm, paket, servis durumu) ve servis listesi (`services_known` false ise ajan servis bildirmiyor) |
 | GET | `/api/v1/software` | Filodaki yazılımlar. Süzgeçler: `software` (ürün kimliği, ör. `nginx`, `php`), `cycle` (ör. `8.2`) |
 | GET | `/api/v1/eol` | İşletim sistemi ve yazılım destek durumları (`status`: `supported`, `soon`, `eol`, `unknown`; `distro_supported`: dağıtım sürdürüyor) |
+| GET | `/api/v1/hosts/{id}/sbom` | Sunucu paketlerinin yazılım malzeme listesi: `format=cyclonedx` (varsayılan; purl'lü CycloneDX 1.6 JSON, sunucunun çözülmemiş açıkları ve `analysis` içinde inceleme durumları) ya da `format=spdx` (SPDX 2.3 JSON). Denetim kaydına yazılır |
+| GET | `/api/v1/hosts/{id}/containers` | Çalışan konteynerler imaja göre (ajan 1.2.0+, Linux): her imaj için `id`, `os_id`, `os_version_id`, `os_name`, `package_manager`, `package_count`, `ecosystem` (boş: eşleştirilmedi), `error`, `scanned_at`, `vulnerabilities` (önem derecesine göre sayılar ve `known_exploited`), `containers[]` (`id`, `name`, `image`, `runtime`, `first_seen_at`, `last_seen_at`) ve `findings[]` (`cve_id`, `title`, `severity`, `cvss_score`, `known_exploited`, `package`, `installed_version`, `fixed_version`, `first_detected_at`) |
 | GET | `/api/v1/hosts/{id}/score` | Güvenlik puanı (`score`, `band`), toplam kesinti ve ölçüt bazında ayrıntı (`categories`). Puan henüz hesaplanmadıysa `score: null` |
 | GET | `/api/v1/hosts/{id}/health` | Kaynak izleme: kontrollerin ve otomatik sınırların anlık durumu (`checks`: `key`, `name`, `type`, `builtin`, `ok`, `value`, `since`, `checked_at`), başarısız sayısı (`failing`) ve son kaynak ölçümü (`resources`: `cpus`, `cpu_percent` (ölçüm aralığındaki ortalama, ajan 1.0.2+), `load`, `memory_total`, `memory_available`, `swap_total`, `swap_free`, `disks[]` bayt cinsinden; `resources_at`) |
 | GET | `/api/v1/drift` | Standart sapmaları. Süzgeçler: `standard`, `host`, `group`. Her kayıtta kural (`kind`, `subject_type`, `subject`, `expected`), bulunan durum (`found`), `first_seen` ve varsa önerilen güncelleme (`suggested_update`) |
@@ -91,6 +93,9 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
 
 # Bir uyum raporunun son sürümünü JSON olarak indir
 curl -s -H "Authorization: Bearer $KEY" "$BASE/api/v1/compliance/reports/3/versions/0" -o rapor.json
+
+# Bir sunucunun CycloneDX SBOM dosyası
+curl -s -H "Authorization: Bearer $KEY" "$BASE/api/v1/hosts/12/sbom?format=cyclonedx" -o web-01.cdx.json
 
 # Belirli paketleri güncelle
 curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \

@@ -9,6 +9,8 @@
   </div>
   <div class="pagehead__actions">
     <a class="button" href="/servers.csv?{{$d.Query}}">{{template "icon" "download"}}{{t "common.export_csv"}}</a>
+    <a class="button" href="/servers/sbom.zip?format=cyclonedx&amp;{{$d.Query}}" title="{{t "sbom.fleet_hint"}}">{{template "icon" "download"}}{{t "sbom.cyclonedx"}}</a>
+    <a class="button" href="/servers/sbom.zip?format=spdx&amp;{{$d.Query}}" title="{{t "sbom.fleet_hint"}}">{{template "icon" "download"}}{{t "sbom.spdx"}}</a>
     <a class="button button--primary" href="/agents">{{template "icon" "plus"}}{{t "servers.add"}}</a>
   </div>
 </header>

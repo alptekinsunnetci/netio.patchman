@@ -33,8 +33,11 @@ type Config struct {
 	AutoUpdate      bool
 	RefreshLists    bool
 	// Winget lists and installs third-party program updates on Windows.
-	Winget   bool
-	StateDir string
+	Winget bool
+	// Containers reports running Docker/Podman containers and their
+	// images' packages (Linux, PATCHMAN_CONTAINERS).
+	Containers bool
+	StateDir   string
 	// Locale is the language of agent logs and job messages (PATCHMAN_LOCALE).
 	Locale string
 	// UpdateKeys are the release signing keys (PATCHMAN_UPDATE_KEYS, base64
@@ -81,6 +84,7 @@ func LoadConfig(l i18n.Localizer, path string, getenv func(string) string) (Conf
 		AutoUpdate:      boolean("AUTO_UPDATE", true),
 		RefreshLists:    boolean("REFRESH_PACKAGE_LISTS", true),
 		Winget:          boolean("WINGET", true),
+		Containers:      boolean("CONTAINERS", true),
 		StateDir:        get("STATE_DIR", DefaultStateDir),
 		Locale:          get("LOCALE", i18n.DefaultLocale),
 	}

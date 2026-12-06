@@ -303,8 +303,8 @@ func TestComplianceAudit(t *testing.T) {
 		t.Errorf("ITSM-08 excluded: %+v", ca)
 	}
 	status, body, _ = e.do(admin, "GET", "/compliance/policies", nil)
-	expect(t, "policies", status, 200, body, "Otomatik kontrol eşikleri", "Kanıt saklama süresi", `href="/standards"`)
-	thresholds := url.Values{"_csrf": {e.csrf(admin)}, "profiles": {"general"}, "compliance_coverage_min": {"90"}, "compliance_patch_failure_max": {"5"},
+	expect(t, "policies", status, 200, body, "Otomatik kontrol eşikleri", "Kanıt saklama süresi", `href="/standards"`, `name="compliance_client_coverage_min"`)
+	thresholds := url.Values{"_csrf": {e.csrf(admin)}, "profiles": {"general"}, "compliance_coverage_min": {"90"}, "compliance_client_coverage_min": {"60"}, "compliance_patch_failure_max": {"5"},
 		"compliance_currency_min": {"80"}, "compliance_sla_min": {"85"}, "compliance_reboot_max_days": {"3"}, "compliance_evidence_days": {"100"}}
 	_, _, _ = e.do(admin, "POST", "/compliance/policies", thresholds)
 	if v, _ := e.st.Settings(ctx); v["compliance.evidence_days"] != "" {
@@ -312,7 +312,7 @@ func TestComplianceAudit(t *testing.T) {
 	}
 	thresholds.Set("compliance_evidence_days", "730")
 	_, _, _ = e.do(admin, "POST", "/compliance/policies", thresholds)
-	if v, _ := e.st.Settings(ctx); v["compliance.evidence_days"] != "730" || v["compliance.profiles"] != "general" {
+	if v, _ := e.st.Settings(ctx); v["compliance.evidence_days"] != "730" || v["compliance.profiles"] != "general" || v["compliance.client_coverage_min"] != "60" {
 		t.Errorf("policies saved: %v", v)
 	}
 	status, body, _ = e.do(admin, "GET", "/compliance/reports", nil)

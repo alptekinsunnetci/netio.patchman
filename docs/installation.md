@@ -108,6 +108,7 @@ The **Settings → Server configuration** page (administrators only) contains th
 
 - Environment variables are only initial values: once a value is saved in the panel it replaces the environment variable. **Revert to environment variables** deletes the values saved in the panel.
 - The SMTP password is stored in the database, never shown on the page and never written to the audit log. Protect database backups accordingly.
+- **Settings → Sign-in** (OpenID Connect and LDAP/Active Directory, see [usage.md](usage.md#single-sign-on-oidc-and-ldapactive-directory)) stores the OIDC client secret and the LDAP service account password the same way. The OIDC redirect URI and passkeys are built from the server address: set it to the HTTPS address users open (e.g. `https://patchman.your-domain`). The server must reach the provider (HTTPS) and the directory (`ldaps://` or `ldap://` with StartTLS).
 - When the server address changes, new install commands and e-mail links use the new address. Installed agents keep connecting to the address in `/etc/netio-patchman/agent.env`; if the server really moved, update `PATCHMAN_SERVER_URL` in that file and restart the agent.
 - When the time zone changes, the next run of scheduled updates is recalculated in the new zone.
 - The panel keeps working when reached through another address (e.g. `http://localhost:8080`) even if the server address is HTTPS, so a wrong address does not lock administrators out.
@@ -228,6 +229,7 @@ Create the enrollment token with an expiry and a use limit and run the same comm
 | `PATCHMAN_REMOTE_UPDATES` | `true` | With `false`, package update jobs started in the panel do not run on this host |
 | `PATCHMAN_AUTO_UPDATE` | `true` | With `false`, the agent does not update itself (version pinning) |
 | `PATCHMAN_WINGET` | `true` | Windows: lists and installs updates of third-party programs with winget (`-DisableWinget` at installation) |
+| `PATCHMAN_CONTAINERS` | `true` | Linux: lists running Docker/Podman containers and reads the packages of their images for vulnerability matching (read only, nothing runs inside containers; RPM-based images need `rpm` on the host) |
 | `PATCHMAN_REFRESH_PACKAGE_LISTS` | `true` | Refreshes package lists at most every 6 hours (`apt-get update`, `zypper refresh`, `apk update`) |
 | `PATCHMAN_UPDATE_KEYS` | — | Public keys agent updates must be signed with (comma separated). When set, the agent only installs newer versions signed with one of them (see [Signed agent updates](#signed-agent-updates)) |
 | `PATCHMAN_CA_FILE` | — | Additional CA certificate |
@@ -519,7 +521,7 @@ If every administrator forgot their password:
 docker compose exec server netio-patchman-server reset-password -email admin@your-domain
 ```
 
-The command generates a new password, prints it and enables the account.
+The command generates a new password, prints it and enables the account. An account that signs in through OIDC or LDAP becomes a local account with this password (break-glass access when the provider or directory is unreachable); its sessions end.
 
 If an administrator with two-step verification lost the authenticator app and the recovery codes:
 
@@ -527,7 +529,7 @@ If an administrator with two-step verification lost the authenticator app and th
 docker compose exec server netio-patchman-server reset-mfa -email admin@your-domain
 ```
 
-The command removes the user's authenticator and recovery codes and ends their sessions. The user signs in with the password only and sets up verification again. If it is required, the first sign-in leads to the My Profile page.
+The command removes the user's authenticator, passkeys and recovery codes and ends their sessions. The user signs in with the password only and sets up verification again. If it is required, the first sign-in leads to the My Profile page.
 
 ## 8. Networks without internet access
 

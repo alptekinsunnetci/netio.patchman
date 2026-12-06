@@ -193,3 +193,107 @@ func TestJobsExpireOnlyWhenQueued(t *testing.T) {
 		t.Errorf("job after schedule delete: %+v %v", j, err)
 	}
 }
+
+func TestRunnerApproval(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, t.TempDir()+"/s.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	loc := istanbul(t)
+	r := &Runner{Store: st, Zone: timeutil.NewZone(loc), L: i18n.MustLoad().Localizer(i18n.DefaultLocale), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	addHost(t, st, "web-01", "ubuntu", true, []protocol.Update{{Name: "openssl", CurrentVersion: "1", AvailableVersion: "2", Security: true}})
+	uid, err := st.CreateUser(ctx, store.User{Email: "op@example.test", Name: "Operatör", PasswordHash: "h", Role: store.RoleOperator})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Date(2026, 11, 22, 3, 0, 0, 0, loc)
+	id, err := st.CreateSchedule(ctx, store.Schedule{Name: "Onaylı", Enabled: true, JobType: protocol.JobUpgradeSecurity, Days: 1 << uint(time.Sunday),
+		Minute: 180, WindowMinutes: 60, Target: store.TargetAll, RequireApproval: true, NextRunAt: start.UTC()}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobCount := func() int {
+		jobs, _, _ := st.ListJobs(ctx, store.JobFilter{ScheduleID: id}, store.Page{Number: 1, Size: 10})
+		return len(jobs)
+	}
+	countKind := func(kind string) int {
+		notes, _, _ := st.ListNotifications(ctx, false, store.Page{Number: 1, Size: 50})
+		n := 0
+		for _, x := range notes {
+			if x.Kind == kind {
+				n++
+			}
+		}
+		return n
+	}
+
+	// The window starts without approval: nothing runs, one request.
+	r.Tick(ctx, start.Add(30*time.Second))
+	r.Tick(ctx, start.Add(90*time.Second))
+	if n := jobCount(); n != 0 {
+		t.Fatalf("ran without approval: %d jobs", n)
+	}
+	if n := countKind("schedule_approval"); n != 1 {
+		t.Errorf("approval requests = %d, want 1", n)
+	}
+	sc, _ := st.ScheduleByID(ctx, id)
+	if !sc.AwaitingApproval() || sc.Approved() {
+		t.Errorf("schedule not awaiting: %+v", sc)
+	}
+
+	// Approving another window fails; approving this one runs it at the next tick.
+	if err := st.ApproveSchedule(ctx, id, start.AddDate(0, 0, 7), uid); err != store.ErrWindowChanged {
+		t.Errorf("approve other window: %v", err)
+	}
+	if err := st.ApproveSchedule(ctx, id, sc.NextRunAt, uid); err != nil {
+		t.Fatal(err)
+	}
+	r.Tick(ctx, start.Add(10*time.Minute))
+	jobs, _, _ := st.ListJobs(ctx, store.JobFilter{ScheduleID: id}, store.Page{Number: 1, Size: 10})
+	if len(jobs) != 1 || !jobs[0].ExpiresAt.Equal(start.Add(time.Hour)) {
+		t.Fatalf("approved window: %+v", jobs)
+	}
+	sc, _ = st.ScheduleByID(ctx, id)
+	if sc.ApprovedBy != "Operatör" || sc.Approved() || sc.AwaitingApproval() || !sc.NextRunAt.Equal(start.AddDate(0, 0, 7)) {
+		t.Errorf("after approved run: %+v", sc)
+	}
+
+	// The next window is approved in advance and runs on time.
+	next := start.AddDate(0, 0, 7)
+	if err := st.ApproveSchedule(ctx, id, next, uid); err != nil {
+		t.Fatal(err)
+	}
+	r.Tick(ctx, next.Add(time.Minute)) // the first job expires in the same tick
+	if n := jobCount(); n != 2 {
+		t.Errorf("approved in advance: %d jobs, want 2", n)
+	}
+
+	// A window that ends unapproved is skipped and reported.
+	third := next.AddDate(0, 0, 7)
+	r.Tick(ctx, third.Add(time.Minute))
+	r.Tick(ctx, third.Add(61*time.Minute))
+	if n := jobCount(); n != 2 {
+		t.Errorf("unapproved window ran: %d jobs", n)
+	}
+	if n := countKind("schedule_not_approved"); n != 1 {
+		t.Errorf("not approved notices = %d", n)
+	}
+	sc, _ = st.ScheduleByID(ctx, id)
+	if !sc.NextRunAt.Equal(third.AddDate(0, 0, 7)) || sc.AwaitingApproval() {
+		t.Errorf("after skipped window: next=%v awaiting=%v", sc.NextRunAt.In(loc), sc.AwaitingApproval())
+	}
+
+	// Editing the schedule withdraws an approval.
+	if err := st.ApproveSchedule(ctx, id, sc.NextRunAt, uid); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateSchedule(ctx, sc); err != nil {
+		t.Fatal(err)
+	}
+	if sc, _ = st.ScheduleByID(ctx, id); sc.Approved() || !sc.ApprovedWindow.IsZero() {
+		t.Errorf("approval kept after edit: %+v", sc)
+	}
+}

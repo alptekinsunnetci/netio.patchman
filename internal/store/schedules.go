@@ -37,37 +37,60 @@ type Schedule struct {
 	GroupName     string
 	// Reboot restarts hosts that report a pending reboot after their update
 	// job, while the maintenance window is still open (opt-in).
-	Reboot      bool
-	NextRunAt   time.Time
-	LastRunAt   time.Time
-	LastQueued  int
-	LastSkipped int
-	CreatedBy   string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	Reboot bool
+	// RequireApproval holds each maintenance window until an operator
+	// approves it (in advance or while it waits); a window that ends
+	// without approval is skipped.
+	RequireApproval bool
+	PendingWindow   time.Time // start of the window waiting for approval
+	ApprovedWindow  time.Time // start of the approved window
+	ApprovedBy      string
+	ApprovedAt      time.Time
+	NextRunAt       time.Time
+	LastRunAt       time.Time
+	LastQueued      int
+	LastSkipped     int
+	CreatedBy       string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // Window returns the maintenance window length.
 func (sc Schedule) Window() time.Duration { return time.Duration(sc.WindowMinutes) * time.Minute }
 
+// Approved reports whether the next window may run: no approval needed, or
+// that window was approved.
+func (sc Schedule) Approved() bool {
+	return !sc.RequireApproval || (!sc.NextRunAt.IsZero() && sc.ApprovedWindow.Equal(sc.NextRunAt))
+}
+
+// AwaitingApproval reports whether the next window started and waits for an
+// approval.
+func (sc Schedule) AwaitingApproval() bool {
+	return !sc.Approved() && !sc.PendingWindow.IsZero() && sc.PendingWindow.Equal(sc.NextRunAt)
+}
+
 const scheduleSelect = `SELECT sc.id, sc.name, sc.enabled, sc.job_type, sc.days, sc.minute, sc.window_minutes, sc.target, sc.os_id,
  sc.next_run_at, sc.last_run_at, sc.last_queued, sc.last_skipped, COALESCE(u.name, ''), sc.created_at, sc.updated_at,
- (SELECT COUNT(*) FROM schedule_hosts sh WHERE sh.schedule_id = sc.id), COALESCE(sc.group_id, 0), COALESCE(g.name, ''), sc.reboot
- FROM schedules sc LEFT JOIN users u ON u.id = sc.created_by LEFT JOIN host_groups g ON g.id = sc.group_id`
+ (SELECT COUNT(*) FROM schedule_hosts sh WHERE sh.schedule_id = sc.id), COALESCE(sc.group_id, 0), COALESCE(g.name, ''), sc.reboot,
+ sc.require_approval, sc.pending_window, sc.approved_window, COALESCE(a.name, ''), sc.approved_at
+ FROM schedules sc LEFT JOIN users u ON u.id = sc.created_by LEFT JOIN host_groups g ON g.id = sc.group_id LEFT JOIN users a ON a.id = sc.approved_by`
 
 func scanSchedule(row interface{ Scan(...any) error }) (Schedule, int, error) {
 	var sc Schedule
-	var enabled, hostCount, reboot int
-	var next, last, created, updated int64
+	var enabled, hostCount, reboot, approval int
+	var next, last, created, updated, pending, approved, approvedAt int64
 	err := row.Scan(&sc.ID, &sc.Name, &enabled, &sc.JobType, &sc.Days, &sc.Minute, &sc.WindowMinutes, &sc.Target, &sc.OSID,
-		&next, &last, &sc.LastQueued, &sc.LastSkipped, &sc.CreatedBy, &created, &updated, &hostCount, &sc.GroupID, &sc.GroupName, &reboot)
+		&next, &last, &sc.LastQueued, &sc.LastSkipped, &sc.CreatedBy, &created, &updated, &hostCount, &sc.GroupID, &sc.GroupName, &reboot,
+		&approval, &pending, &approved, &sc.ApprovedBy, &approvedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sc, 0, ErrNotFound
 	}
 	if err != nil {
 		return sc, 0, err
 	}
-	sc.Enabled, sc.Reboot = enabled == 1, reboot == 1
+	sc.Enabled, sc.Reboot, sc.RequireApproval = enabled == 1, reboot == 1, approval == 1
+	sc.PendingWindow, sc.ApprovedWindow, sc.ApprovedAt = fromTS(pending), fromTS(approved), fromTS(approvedAt)
 	if sc.GroupID != 0 && sc.Target == TargetAll {
 		sc.Target = TargetGroup
 	}
@@ -152,9 +175,10 @@ func (s *Store) CreateSchedule(ctx context.Context, sc Schedule, userID int64) (
 		n := now()
 		target, group := dbTarget(sc)
 		var err error
-		id, err = insertID(ctx, tx, `INSERT INTO schedules (name, enabled, job_type, days, minute, window_minutes, target, os_id, next_run_at, created_by, created_at, updated_at, group_id, reboot)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			sc.Name, boolInt(sc.Enabled), sc.JobType, sc.Days, sc.Minute, sc.WindowMinutes, target, sc.OSID, toTS(sc.NextRunAt), nullID(userID), n, n, group, boolInt(sc.Reboot))
+		id, err = insertID(ctx, tx, `INSERT INTO schedules (name, enabled, job_type, days, minute, window_minutes, target, os_id, next_run_at, created_by, created_at, updated_at, group_id, reboot, require_approval)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sc.Name, boolInt(sc.Enabled), sc.JobType, sc.Days, sc.Minute, sc.WindowMinutes, target, sc.OSID, toTS(sc.NextRunAt), nullID(userID), n, n, group, boolInt(sc.Reboot),
+			boolInt(sc.RequireApproval))
 		if err != nil {
 			return err
 		}
@@ -163,13 +187,17 @@ func (s *Store) CreateSchedule(ctx context.Context, sc Schedule, userID int64) (
 	return id, err
 }
 
-// UpdateSchedule replaces a schedule's definition and next run time.
+// UpdateSchedule replaces a schedule's definition and next run time. Any
+// change of the definition withdraws an approval and a pending request: the
+// approver saw the old one.
 func (s *Store) UpdateSchedule(ctx context.Context, sc Schedule) error {
 	return s.tx(ctx, func(tx *Tx) error {
 		target, group := dbTarget(sc)
 		res, err := tx.ExecContext(ctx, `UPDATE schedules SET name = ?, enabled = ?, job_type = ?, days = ?, minute = ?, window_minutes = ?, target = ?, os_id = ?,
-			next_run_at = ?, updated_at = ?, group_id = ?, reboot = ? WHERE id = ?`,
-			sc.Name, boolInt(sc.Enabled), sc.JobType, sc.Days, sc.Minute, sc.WindowMinutes, target, sc.OSID, toTS(sc.NextRunAt), now(), group, boolInt(sc.Reboot), sc.ID)
+			next_run_at = ?, updated_at = ?, group_id = ?, reboot = ?, require_approval = ?, pending_window = 0, approved_window = 0, approved_by = NULL, approved_at = 0
+			WHERE id = ?`,
+			sc.Name, boolInt(sc.Enabled), sc.JobType, sc.Days, sc.Minute, sc.WindowMinutes, target, sc.OSID, toTS(sc.NextRunAt), now(), group, boolInt(sc.Reboot),
+			boolInt(sc.RequireApproval), sc.ID)
 		if err != nil {
 			return err
 		}
@@ -232,8 +260,40 @@ func (s *Store) DueSchedules(ctx context.Context, at time.Time) ([]Schedule, err
 // SetScheduleNextRun advances a schedule without recording a run (for
 // example when the server was down for the whole window).
 func (s *Store) SetScheduleNextRun(ctx context.Context, id int64, next time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE schedules SET next_run_at = ? WHERE id = ?`, toTS(next), id)
+	_, err := s.db.ExecContext(ctx, `UPDATE schedules SET next_run_at = ?, pending_window = 0 WHERE id = ?`, toTS(next), id)
 	return err
+}
+
+// MarkScheduleAwaiting records that the window starting at window waits for
+// an approval. It reports false when that was already recorded (or the
+// schedule moved on), so the request is announced once.
+func (s *Store) MarkScheduleAwaiting(ctx context.Context, id int64, window time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE schedules SET pending_window = ? WHERE id = ? AND next_run_at = ? AND pending_window <> ?`,
+		window.Unix(), id, window.Unix(), window.Unix())
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ErrWindowChanged means the schedule's next window is not the one the user
+// saw (it ran, was skipped or the schedule was edited meanwhile).
+var ErrWindowChanged = errors.New("store: schedule window changed")
+
+// ApproveSchedule approves the window starting at window, which must still be
+// the schedule's next run.
+func (s *Store) ApproveSchedule(ctx context.Context, id int64, window time.Time, userID int64) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE schedules SET approved_window = ?, approved_by = ?, approved_at = ?
+		WHERE id = ? AND enabled = 1 AND require_approval = 1 AND next_run_at = ? AND next_run_at > 0`,
+		window.Unix(), nullID(userID), now(), id, window.Unix())
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrWindowChanged
+	}
+	return nil
 }
 
 // RecordScheduleRun stores the outcome of a run. A zero next keeps the
@@ -244,7 +304,7 @@ func (s *Store) RecordScheduleRun(ctx context.Context, id int64, at, next time.T
 			at.Unix(), queued, skipped, id)
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE schedules SET last_run_at = ?, last_queued = ?, last_skipped = ?, next_run_at = ? WHERE id = ?`,
+	_, err := s.db.ExecContext(ctx, `UPDATE schedules SET last_run_at = ?, last_queued = ?, last_skipped = ?, next_run_at = ?, pending_window = 0 WHERE id = ?`,
 		at.Unix(), queued, skipped, toTS(next), id)
 	return err
 }

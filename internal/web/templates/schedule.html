@@ -20,6 +20,21 @@
 {{with $d.Coverage}}
 <p class="alert alert--info">{{t "schedule.coverage" "total" .Total "pending" .Pending}}{{if .RemoteOff}} {{t "schedule.coverage_remote_off" "count" .RemoteOff}}{{end}}</p>
 {{end}}
+{{if and (not $d.IsNew) $s.RequireApproval $s.Enabled (not $s.NextRunAt.IsZero)}}
+<section class="panel">
+  <div class="panel__head"><h2 class="panel__title">{{t "schedule.approval_title"}}</h2></div>
+  {{if $s.Approved}}
+  <p class="alert alert--success">{{t "schedule.approved_value" "start" (long $s.NextRunAt) "name" (or $s.ApprovedBy "—") "date" (datetime $s.ApprovedAt)}}</p>
+  {{else}}
+  <p class="alert alert--{{if $s.AwaitingApproval}}warning{{else}}info{{end}}">{{if $s.AwaitingApproval}}{{t "schedule.awaiting_value" "start" (long $s.NextRunAt) "end" (long $d.WindowEnd)}}{{else}}{{t "schedule.needs_approval_value" "start" (long $s.NextRunAt)}}{{end}}</p>
+  {{if .User.CanOperate}}
+  <form method="post" action="/schedules/{{$s.ID}}/approve" data-confirm="{{t "schedule.approve_confirm" "start" (long $s.NextRunAt)}}">{{template "csrf" $root}}
+    <input type="hidden" name="window" value="{{$s.NextRunAt.Unix}}">
+    <button class="button button--primary" type="submit">{{template "icon" "check"}}{{t "schedule.approve"}}</button></form>
+  {{end}}
+  {{end}}
+</section>
+{{end}}
 {{if not $admin}}<p class="alert alert--info">{{t "schedules.readonly"}}</p>{{end}}
 
 <form class="form" method="post" action="{{if $d.IsNew}}/schedules{{else}}/schedules/{{$s.ID}}{{end}}">
@@ -79,6 +94,8 @@
   <section class="panel">
     <label class="check-label"><input type="checkbox" name="reboot" value="1"{{if $s.Reboot}} checked{{end}}> {{t "schedule.field.reboot"}}</label>
     <p class="field__hint">{{t "schedules.no_reboot"}}</p>
+    <label class="check-label"><input type="checkbox" name="require_approval" value="1"{{if $s.RequireApproval}} checked{{end}}> {{t "schedule.field.require_approval"}}</label>
+    <p class="field__hint">{{t "schedule.approval_hint"}}</p>
   </section>
   {{if $admin}}<div><button class="button button--primary" type="submit">{{t "common.save"}}</button></div>{{end}}
   </fieldset>

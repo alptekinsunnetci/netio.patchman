@@ -16,10 +16,10 @@
       <tbody>
       {{range $d.Users}}
       <tr>
-        <td><a href="/users/{{.ID}}">{{.Name}}</a><div class="cell-sub">{{.Email}}</div></td>
+        <td><a href="/users/{{.ID}}">{{.Name}}</a>{{if .External}} <span class="pill pill--muted">{{t (printf "user.source.%s" .AuthSource)}}</span>{{end}}<div class="cell-sub">{{.Email}}</div></td>
         <td>{{roleLabel .Role}}</td>
         <td>{{if .Disabled}}<span class="pill pill--muted">{{t "user.disabled"}}</span>{{else}}<span class="pill pill--online">{{t "user.active"}}</span>{{end}}</td>
-        <td>{{if .MFAEnabled}}<span class="pill pill--succeeded">{{t "mfa.status_on"}}</span>{{else}}<span class="pill pill--muted">{{t "mfa.status_off"}}</span>{{end}}</td>
+        <td>{{if eq .AuthSource "oidc"}}<span class="muted">{{t "mfa.by_provider"}}</span>{{else if .MFAEnabled}}<span class="pill pill--succeeded">{{t "mfa.status_on"}}</span>{{else}}<span class="pill pill--muted">{{t "mfa.status_off"}}</span>{{end}}</td>
         <td>{{if .LastLoginAt.IsZero}}<span class="muted">{{t "time.never"}}</span>{{else}}{{datetime .LastLoginAt}}{{end}}</td>
       </tr>
       {{end}}
@@ -37,8 +37,16 @@
       <label class="field"><span class="field__label">{{t "user.field.role"}}</span>
         <select class="field__input" name="role">{{range $d.Roles}}<option value="{{.}}"{{if eq (index $d.Form "role") .}} selected{{end}}>{{roleLabel .}}</option>{{end}}</select>
         <span class="field__hint">{{t "user.role_hint"}}</span></label>
-      <label class="field"><span class="field__label">{{t "user.field.password"}}</span><input class="field__input" type="password" name="password" required minlength="10" autocomplete="new-password"><span class="field__hint">{{t "user.password_hint"}}</span></label>
-      <label class="field"><span class="field__label">{{t "user.field.password_confirm"}}</span><input class="field__input" type="password" name="password_confirm" required minlength="10" autocomplete="new-password"></label>
+      <fieldset class="field">
+        <legend class="field__label">{{t "user.field.source"}}</legend>
+        {{$src := or (index $d.Form "auth_source") "local"}}
+        {{range $d.Sources}}<label class="check-label"><input type="radio" name="auth_source" value="{{.}}"{{if eq $src .}} checked{{end}}> {{t (printf "user.source.%s" .)}}</label>{{end}}
+        <span class="field__hint">{{t "user.source_hint"}}</span>
+      </fieldset>
+      <div class="stack" data-show-when="auth_source=local">
+      <label class="field"><span class="field__label">{{t "user.field.password"}}</span><input class="field__input" type="password" name="password" minlength="10" autocomplete="new-password"><span class="field__hint">{{t "user.password_hint"}}</span></label>
+      <label class="field"><span class="field__label">{{t "user.field.password_confirm"}}</span><input class="field__input" type="password" name="password_confirm" minlength="10" autocomplete="new-password"></label>
+      </div>
       <div><button class="button button--primary" type="submit">{{t "users.create"}}</button></div>
     </form>
   </section>

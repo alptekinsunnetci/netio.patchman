@@ -82,6 +82,9 @@ pending KB updates; the server asks the Microsoft Security Update Guide which CV
 | Server ↔ database | Everything | Internal network, generated password from a read-only volume |
 | Server ↔ internet | Public security data | HTTPS to fixed, configurable addresses; responses parsed as data, never executed |
 | Server ↔ Docker host | Self-update (optional) | Updater container only exists with the `updater` profile; it takes no input from the request |
+| Server ↔ identity provider | OIDC sign-in (optional) | HTTPS discovery and token requests, authorization code flow with PKCE, signed ID token checked against the provider's JWKS (issuer, audience, expiry, nonce) |
+| Server ↔ directory | LDAP sign-in (optional) | `ldaps://` or StartTLS (plain only to localhost), optional internal CA, escaped search filter, password checked with the user's own bind |
+| Agent ↔ containers | Image inventory (Linux, optional) | Read-only access to the container root through `os.Root` (no symlink escapes), no exec into containers |
 
 The **agent trusts the server** to tell it which jobs to run, so the server is the most valuable target: whoever
 controls it can update packages, restart services and reboot every managed host (but cannot send commands, see
@@ -103,6 +106,11 @@ below). It can also hand agents without signing keys an agent binary of its own,
   A reboot only happens as an explicit `reboot` job (or a schedule with the opt-in reboot option) and is delayed by a minute
   so the result reaches the server first.
 - `PATCHMAN_REMOTE_UPDATES=false` makes a host inventory-only: it reports but runs no package jobs.
+- **Containers** (Linux, `PATCHMAN_CONTAINERS`): the agent lists running containers with `docker`/`podman ps` and
+  `inspect`, then reads `os-release` and the package database of each image through the container's root file system
+  (`/proc/<pid>/root` or the overlay directory), opened with `os.Root` so a symbolic link inside a container cannot point
+  at a host file. Nothing runs inside containers; rpm databases are read with the host's `rpm --root` (query only).
+  Container data is validated and size-limited on the server and kept apart from host findings.
 - **Credentials:** the enrollment token is used once to register; afterwards the agent authenticates with its own secret
   (32 random bytes) kept in the state directory (`/var/lib/netio-patchman`, mode 0700; `C:\ProgramData\netio-patchman`
   on Windows). The server stores only its SHA-256 hash. Deleting the host on the server revokes the secret.
@@ -132,6 +140,18 @@ below). It can also hand agents without signing keys an agent binary of its own,
   stored; sessions end after 12 hours without activity.
 - Two-step verification: TOTP (RFC 6238), replayed codes are rejected, ten single-use recovery codes stored as hashes.
   Administrators can require it for every user; the pending second step lives in memory for 5 minutes and 5 attempts.
+- Passkeys (WebAuthn) as a second step: ES256, EdDSA or RS256 public keys; the server checks the relying party id hash
+  (from the HTTPS base URL), the user-presence flag, the challenge (single use, in memory), the origin and the signature
+  counter (a counter that goes back is refused). Attestation is not verified: a passkey proves possession, not a model.
+- Single sign-on (OIDC): authorization code flow with PKCE (S256), state and nonce bound to a short-lived cookie;
+  the ID token signature (RS/PS/ES keys from the provider's JWKS), issuer, audience/azp, expiry and nonce are verified;
+  addresses the provider marks unverified are refused. OIDC accounts have no local password and use the provider's MFA.
+- LDAP/Active Directory: a service account (or anonymous bind) searches the user with an escaped filter, exactly one
+  entry must match, the password is checked with the user's own bind; empty passwords are refused. Passwords are only
+  sent over `ldaps://` or StartTLS (plain only to localhost).
+- External accounts are linked by provider subject or directory DN; a local account is never taken over by an external
+  sign-in with the same email. Group mappings set the role and host-group limit at every sign-in; the last administrator
+  is never demoted. `reset-password` turns any account into a local one (break-glass access).
 - Failed sign-ins are limited per IP address (8 per 15 minutes); failed API keys and agent secrets likewise.
 
 **Authorization**
@@ -163,6 +183,8 @@ below). It can also hand agents without signing keys an agent binary of its own,
 | Session tokens, enrollment tokens, agent secrets, API keys, MFA recovery codes | SHA-256 hash only |
 | TOTP secrets | Plain (needed to verify codes) |
 | SMTP password, channel tokens and webhook secrets | Plain in the database (needed to send); never shown in full in the panel and removed from stored error messages |
+| OIDC client secret, LDAP service account password | Plain in the database (needed to sign in users); never shown in the panel, not written to the audit log |
+| Passkey public keys | Plain (public keys; no private key material reaches the server) |
 | Database password | Generated at first start into the `netio-patchman-db` volume, mounted read-only into the server |
 | Inventory, findings, jobs, audit log, evidence | Database |
 
@@ -185,6 +207,7 @@ The server needs no inbound connection from the internet. It makes read-only HTT
 | Microsoft Security Update Guide | CVEs fixed by Windows KB updates | `PATCHMAN_MSRC_URL` |
 | endoflife.date | Support calendars | `PATCHMAN_EOL_URL` |
 | `VERSION` file on GitHub | New release notice (only the User-Agent is sent) | `PATCHMAN_UPDATE_CHECK_URL=off` disables it |
+| Your identity provider / directory | Sign-in (only when configured) | Settings → Sign-in |
 
 Each address can be changed (for example to an internal mirror) or the feature turned off. No inventory or host
 data leaves your network through these requests; OSV queries contain package names and versions only.

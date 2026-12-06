@@ -74,7 +74,7 @@ func NewRunner(cfg Config, l i18n.Localizer, logger *slog.Logger) (*Runner, erro
 		winget = wingetExe()
 	}
 	r := &Runner{cfg: cfg, l: l, logger: logger, client: client, pm: pm,
-		collector: Collector{PM: pm, RefreshLists: cfg.RefreshLists, StateDir: cfg.StateDir},
+		collector: Collector{PM: pm, RefreshLists: cfg.RefreshLists, StateDir: cfg.StateDir, Containers: cfg.Containers},
 	}
 	r.jobs = JobRunner{L: l, PM: pm, RemoteUpdates: cfg.RemoteUpdates, Winget: winget, Health: HealthRunner{L: l},
 		Installed: func(ctx context.Context) ([]protocol.Package, error) { return InstalledPackages(ctx, pm) },
@@ -119,6 +119,9 @@ func (r *Runner) hostInfo() protocol.HostInfo {
 		r.logger.Warn(r.l.T("log.agent.sysinfo_failed"), slog.String("error", err.Error()))
 	}
 	info.UpdateKeys = r.updater.Keys
+	if r.cfg.Containers && ContainersSupported() {
+		info.Capabilities = append(info.Capabilities, protocol.CapContainers)
+	}
 	return info
 }
 
@@ -172,6 +175,7 @@ func (r *Runner) sendReport(ctx context.Context) {
 	rep := protocol.Report{
 		Host: r.hostInfo(), Packages: inv.Packages, Updates: inv.Updates, RebootRequired: inv.Reboot,
 		RestartServices: inv.Services, CollectedAt: timeutil.Now(), Errors: inv.Errors, KernelPatch: inv.KernelPatch, Services: inv.ServiceList, Products: inv.Products,
+		Containers: inv.Containers, ContainerImages: inv.ContainerImages,
 	}
 	for _, e := range inv.Errors {
 		r.logger.Warn(r.l.T("log.agent.collect_warning"), slog.String("error", e))

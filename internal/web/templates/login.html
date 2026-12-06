@@ -10,14 +10,18 @@
       {{template "flash" .}}
       <input type="hidden" name="next" value="{{.Data.Next}}">
       <label class="field">
-        <span class="field__label">{{t "login.email"}}</span>
-        <input class="field__input" type="email" name="email" value="{{.Data.Email}}" autocomplete="username" required autofocus>
+        <span class="field__label">{{if .Data.LDAP}}{{t "login.email_or_username"}}{{else}}{{t "login.email"}}{{end}}</span>
+        <input class="field__input" type="{{if .Data.LDAP}}text{{else}}email{{end}}" name="email" value="{{.Data.Email}}" autocomplete="username" required autofocus>
       </label>
       <label class="field">
         <span class="field__label">{{t "login.password"}}</span>
         <input class="field__input" type="password" name="password" autocomplete="current-password" required>
       </label>
       <button class="button button--primary button--block" type="submit">{{t "login.submit"}}</button>
+      {{if .Data.OIDC}}
+      <p class="auth__or"><span>{{t "login.or"}}</span></p>
+      <a class="button button--block" href="{{.Data.OIDCHref}}">{{template "icon" "key"}}{{with .Data.OIDCName}}{{t "login.sso_named" "name" .}}{{else}}{{t "login.sso"}}{{end}}</a>
+      {{end}}
     </form>
     {{template "langlinks" .}}
     <p class="auth__foot">{{.Product}} {{versionName .Version}}</p>

@@ -161,7 +161,9 @@ func (s *Server) server(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	userID := sessionFrom(r).user.ID
 	watchedCount, _ := s.st.CountHostWatched(ctx, userID, id)
+	containerCount, _ := s.st.CountHostContainers(ctx, id)
 	data := map[string]any{"Host": h, "Tab": tab, "Online": h.Online(s.offlineAfter()), "Q": q, "WatchedCount": watchedCount,
+		"ContainerCount": containerCount, "ContainersSupported": h.Supports(protocol.CapContainers),
 		"OSEOL":         osEOL(s.hostEOL(ctx, h, nil)),
 		"ScanSupported": scanner.TargetFor(h.HostInfo()).Supported()}
 	pg := pageNumber(r)
@@ -190,6 +192,27 @@ func (s *Server) server(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		data["Packages"], data["Pager"], data["Watched"] = pkgs, newPager(r, pg, total), s.watchedSet(ctx, r)
+	case "containers":
+		imgs, err := s.st.HostContainers(ctx, id)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		all, err := s.st.ContainerFindings(ctx, id, "")
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		// At most 100 findings per image on the page; the API has all.
+		byImage, more := map[string][]store.ContainerFinding{}, map[string]int{}
+		for _, f := range all {
+			if len(byImage[f.ImageID]) < 100 {
+				byImage[f.ImageID] = append(byImage[f.ImageID], f)
+			} else {
+				more[f.ImageID]++
+			}
+		}
+		data["Images"], data["ImageFindings"], data["ImageMore"] = imgs, byImage, more
 	case "watched":
 		rows, missing, err := s.st.HostWatched(ctx, userID, id)
 		if err != nil {

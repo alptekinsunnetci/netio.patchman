@@ -1,6 +1,6 @@
 # netio.patchman User Guide
 
-🇬🇧 **English** · 🇹🇷 [Türkçe](kullanim.md) · ⏱️ Reading time: about 40 minutes
+🇬🇧 **English** · 🇹🇷 [Türkçe](kullanim.md) · 🇩🇪 [Deutsch](usage.de.md) · 🇷🇺 [Русский](usage.ru.md) · ⏱️ Reading time: about 45 minutes
 
 This document describes the daily use of the web panel. The names of pages, buttons and settings are those of the
 English interface (choose it under **My Profile → Interface language**).
@@ -51,6 +51,7 @@ Lists every server with its operating system, last connection, open vulnerabilit
 - **Pending Updates:** upgradable packages. The search box filters by package name, KB number on Windows, title or CVE. Select packages and use **Update selected packages** to install only those.
 - **Installed Packages:** all packages and their versions. The star next to a package name adds it to your watch list.
 - **Watched:** the watched packages installed on this server, each with its installed version, a newer version if any and open vulnerabilities. To add a package type its name and press **Watch**. Packages with an update can be selected and updated here too.
+- **Containers:** the running Docker and Podman containers by image, with the vulnerabilities found in each image (see [Containers](#containers)).
 - **Job History:** the jobs run on this server.
 - **System Information:** hardware, agent details and notes.
 
@@ -110,6 +111,25 @@ If KernelCare (`kcarectl`) or Canonical Livepatch (`canonical-livepatch`) is ins
 - **Canonical Livepatch (Ubuntu):** CVEs closed by Livepatch do not count as open for kernel packages. The reboot notice for activating a new kernel package stays.
 - On Debian/Ubuntu the KernelCare version cannot be mapped to a package version, so kernel findings follow the package version.
 
+### Containers
+
+On Linux servers running Docker or Podman, the agent (1.2.0 or later) lists the running containers and reads the operating system (`os-release`) and the package database of each image: dpkg (also distroless `status.d`), apk and rpm. The image packages are matched with OSV in the same way as the server's own packages, using the image's own distribution (a Debian 12 image on an Ubuntu host is matched as Debian 12).
+
+- The **Containers** tab groups containers by image: container names, image reference, runtime, the image's operating system, package count and the vulnerabilities with severity, CVSS, installed and fixed version.
+- Container findings are kept apart from server findings: they are not part of the security score, SLAs, notifications or compliance reports, and they have no status workflow. They are fixed by rebuilding the image; netio.patchman does not change containers.
+- The agent never runs commands inside containers. It reads the files through the container's root file system (`/proc/<pid>/root`, else the overlay directory), refusing symbolic links that lead out of the container. rpm databases are read with the host's `rpm --root`; on a host without `rpm`, RPM-based images are shown as "Not readable".
+- Images without a package database (`scratch`, static binaries) or with an unsupported distribution are listed as inventory only.
+- Turn it off on a server with `PATCHMAN_CONTAINERS=false` in `agent.env`. The API returns everything with `GET /api/v1/hosts/{id}/containers`.
+
+### Software bill of materials (SBOM)
+
+The **Installed Packages** tab has **SBOM (CycloneDX)** and **SBOM (SPDX)** buttons that download the server's package inventory as a software bill of materials:
+
+- **CycloneDX 1.6 JSON** lists every package with its package URL (purl: `pkg:deb/debian/libssl3@3.0.11-1~deb12u2?arch=amd64&distro=debian-12`), and the server's vulnerabilities (except resolved ones) with severity, score and their triage state: open = `in_triage`, in progress = `exploitable` / `update`, accepted risk = `exploitable` / `will_not_fix`, false positive = `false_positive`, with the note as the detail.
+- **SPDX 2.3 JSON** lists the packages with purls and the relationships (operating system CONTAINS package); it has no vulnerabilities.
+
+The same buttons on the **Server Inventory** page download one file per listed server (the current filter applies) in a ZIP archive. Package names and versions are written as the package manager reports them. Windows programs have no purl type and are listed by name and version. Exports are recorded in the audit log; the API offers `GET /api/v1/hosts/{id}/sbom?format=cyclonedx|spdx`.
+
 ## Server Groups
 
 Sort servers into groups such as "Production", "Test" or "Database". A server can belong to several groups.
@@ -162,6 +182,21 @@ The **Apply fix** button updates the packages on every affected server where the
 Findings that are Risk Accepted or False Positive are left out of counts and notifications. A resolved vulnerability that is detected again is reopened automatically.
 
 **Risk acceptance has a term.** When setting a finding to "Risk Accepted", choose **Accepted for**: 30, 90, 180 or 365 days. Administrators set the upper limit with **Settings → Security → Longest risk acceptance (days)** (default 365; 0 allows acceptance without an end). The term ends at the end of the chosen day (23:59). At that moment the findings become **Open** again, a notification is created for every CVE, a summary e-mail is sent if e-mail notifications are on and the audit log records it. Finding lists and reports show the end date and the user who accepted the risk.
+
+### Risk acceptance rules
+
+The **Risk acceptance rules** page (operators and administrators; not shown to group-limited users) accepts or marks as false positive every open finding that matches a rule, so recurring decisions do not have to be made finding by finding. A rule has:
+
+| Field | Description |
+|---|---|
+| CVE, Package | Patterns with `*` and `?`, case-insensitive (e.g. `CVE-2024-*`, `linux-image-*`). At least one is required; a rule that would match everything is refused |
+| Host group | Only the servers of this group (empty: all servers) |
+| Highest severity | Only findings up to this severity; findings without a rating match only rules for any severity |
+| Status | Risk Accepted or False Positive |
+| Accepted for | The term of the rule (as for a single acceptance); when it ends, the rule takes no new findings and the risks it accepted reopen |
+| Reason | Required; shown on the findings like a manual note |
+
+Actively exploited vulnerabilities (CISA KEV) are left out unless **Also cover actively exploited vulnerabilities** is ticked. A rule only takes **open findings that nobody changed by hand**; a later manual change releases the finding from the rule. New findings from scans are marked before notifications are sent, so a rule also silences them. **Pause** stops taking new findings and keeps the marked ones; **Delete** reopens the findings the rule holds. Creating, pausing and deleting rules is recorded in the audit log.
 
 ### Remediation times (SLA) and EPSS
 
@@ -267,7 +302,7 @@ Example: a successfully applied Windows security update is one evidence item and
 
 ### Compliance Policies
 
-- **Frameworks and thresholds**: the frameworks offered when creating a report; agent reach and monitoring coverage, update failure rate, share of up-to-date servers, share of findings resolved within the SLA, longest pending reboot and the evidence retention. Thresholds apply to newly generated versions.
+- **Frameworks and thresholds**: the frameworks offered when creating a report; agent reach (Windows 10/11 clients, often switched off, have their own lower threshold, default 70%) and monitoring coverage, update failure rate, share of up-to-date servers, share of findings resolved within the SLA, longest pending reboot and the evidence retention. Thresholds apply to newly generated versions.
 - SLA times, the risk acceptance term, MFA enforcement, preview approval, backup and monitoring settings are kept in one place on their own pages; they are shown here with links.
 - **Control applicability**: exclude a control that does not apply to your organization, with a reason; the reason appears next to the control in reports.
 - **Server Standards** are in this section too (see the next chapter).
@@ -392,6 +427,8 @@ How it works:
 - Every run creates a single summary notification. Successful jobs create no further notifications; failed jobs are reported and e-mailed as usual.
 - **Run now** runs the rule immediately (the maintenance window starts then); the normal schedule does not change.
 - When a schedule is deleted, its jobs not yet sent to agents are cancelled; the history of finished jobs is kept.
+
+**Approval:** with **Require an approval for each maintenance window** ticked, a window does not start on its own. An operator or administrator approves the next window with **Approve window** on the schedule's page, in advance or while the window is open; jobs are then created at once and expire at the end of the window. When a window starts without approval, a notification "waits for approval" is created once; a window that ends unapproved is skipped and reported, and the next one waits again. Editing the schedule withdraws an approval (the approver saw the old definition). Approvals are recorded in the audit log with the approver; the schedules list shows "Awaiting approval".
 
 Scheduled updates do not reboot servers unless **Restart the server within the maintenance window if the update requires it** is ticked. With the option on, if the update job finished successfully (or partially), the server reports that it needs a reboot and the maintenance window is still open, the server reboots one minute later; at most once per update job. With the option off, plan reboots after kernel updates with the **Reboot** button on the server page or your own method; servers that need one carry the "Reboot required" label. The schedules that cover a server are listed on its **System Information** tab.
 
@@ -583,6 +620,33 @@ The interface is available in Turkish, English, German and Russian. Pick the lan
 
 The **Compliance & Audit → Audit History → Audit Log** tab (administrators) lists sign-ins, failed sign-in attempts, user and settings changes, started jobs, enrollment token actions and server removals, with user and IP address. Group changes, enabling and disabling two-step verification, wrong verification codes and expired risk acceptances are recorded as well.
 
+## Single sign-on (OIDC) and LDAP/Active Directory
+
+Administrators set up central sign-in under **Settings → Sign-in**. Local accounts keep working next to it.
+
+**OpenID Connect** (Keycloak, Microsoft Entra ID, Okta, Authentik, Google Workspace, ...): create a confidential client at the provider, add the **Redirect URI** shown on the page (built from the server's base URL, `https://<panel>/login/oidc/callback`), then enter the **Issuer URL** (HTTPS), **Client ID** and **Client secret** and turn on OIDC sign-in. The sign-in page then has a **Sign in with ...** button. netio.patchman uses the authorization code flow with PKCE, verifies the ID token signature (RS256/PS256/ES256 keys from the provider's JWKS), issuer, audience, expiry and nonce, and refuses addresses the provider marks as unverified. Groups come from the **Groups claim** (default `groups`; the userinfo response is used when the ID token has none).
+
+**LDAP / Active Directory:** users type their directory user name (or email) and directory password into the normal sign-in form. Enter the **Server address** (`ldaps://dc.your-domain:636`, or `ldap://...:389` with **StartTLS**), the **Search base**, a **Service account** (or nothing for an anonymous search), the **User filter** (default `(&(objectClass=person)(|(sAMAccountName={username})(uid={username})(mail={username})(userPrincipalName={username})))`) and, for an internal CA, its certificate. **Test the connection** checks the service account and search base without saving. Passwords are never sent unencrypted to another host (plain `ldap://` only to localhost). Groups come from the **Group attribute** (default `memberOf`).
+
+**Group mappings**, one `group = value` per line; a group matches by its full value (DN, path) or by its first `CN`/last path element, case-insensitively:
+
+```text
+# Group → role (admin, operator, viewer); the highest matching role wins
+patch-admins = admin
+cn=linux-ops,ou=groups,dc=your-domain,dc=test = operator
+
+# Group → host groups (comma-separated host group names)
+web-team = Web, Staging
+```
+
+- When the role mapping is filled in, it decides the role at every sign-in; users without a matching group get **New users without a mapped group** (viewer, operator, or "Cannot sign in"). With "Cannot sign in", only accounts prepared on the Users page can sign in.
+- When the host group mapping is filled in, matching operators and viewers only see those groups' servers (see [Group-based access](#group-based-access)); users without a match are not limited. Administrators are never limited, and the last administrator is never demoted by a mapping.
+- **Prepared accounts:** on **Users → New user** choose the sign-in source OIDC or LDAP (no password). The account is linked by email at the first sign-in. A local account with the same email is never taken over; change its **Sign-in source** on the user page first (this ends its sessions).
+- OIDC accounts use the provider's multi-factor sign-in and are not asked for the panel's second step; LDAP accounts can use the panel's two-step verification like local ones. Provider and directory accounts change their password at the provider, not in the panel.
+- **Break glass:** if the provider or directory is down, a local administrator account always works. `netio-patchman-server reset-password -email <address>` turns any account back into a local one with a new password.
+
+The client secret and the service account password are stored like the SMTP password and never shown again; leave the field empty to keep the stored value.
+
 ## Two-step verification
 
 Every user can turn on two-step verification on the **My Profile** page:
@@ -596,5 +660,7 @@ When it is on, **10 recovery codes** are shown once. Each can be used once to si
 After the password, the sign-in asks for the code. The code changes every 30 seconds; a phone clock drift of ±30 seconds is tolerated. A used code is not accepted a second time. After five wrong codes the sign-in has to start over.
 
 **Enforcing it:** an administrator can turn on **Settings → Security → Require two-factor authentication for all users**. Users without an authenticator can then only open their My Profile page until they set one up. While it is required, users cannot turn verification off.
+
+**Passkeys:** instead of (or next to) the authenticator app, users can confirm the second step with a passkey: a phone, a security key (FIDO2) or the computer's fingerprint or face unlock. On **My Profile → Passkeys** give the passkey a name, enter your password and press **Add passkey**; up to 10 passkeys can be added. A passkey can be the only second factor: the first one turns two-step verification on and shows the 10 recovery codes. At sign-in, **Continue with passkey** confirms the second step; recovery codes keep working. Directory (LDAP) accounts confirm with their directory password. Accounts that sign in through an OIDC provider use the provider's own multi-factor sign-in instead and are not asked for the panel's second step (also when it is required). Passkeys need the panel to be opened by a domain name over HTTPS (or on `localhost`); the panel uses the server's base URL as the relying party. Passkeys are a second factor here, not a password replacement.
 
 **Lost phone:** an administrator removes the user's authenticator with **Users → user → Reset two-factor authentication**; the user's open sessions end. If the administrator is locked out, use the command `netio-patchman-server reset-mfa -email <address>` on the server (see [installation.md](installation.md)).

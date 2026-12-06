@@ -150,6 +150,11 @@ func main() {
 		}
 		pw := auth.RandomPassword()
 		hash, err := auth.HashPassword(pw)
+		// Break glass: an account that signs in through OIDC or LDAP becomes
+		// a local account, so it works while the identity provider is down.
+		if err == nil && u.AuthSource != store.AuthLocal {
+			err = st.SetAuthSource(ctx, u.ID, store.AuthLocal, "")
+		}
 		if err == nil {
 			err = st.SetPassword(ctx, u.ID, hash, "")
 		}
@@ -168,7 +173,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, l.T("cli.reset.user_not_found", "email", *emailAddr))
 			os.Exit(1)
 		}
-		if err := st.DisableTOTP(ctx, u.ID, ""); err != nil {
+		if err := st.ResetMFA(ctx, u.ID, ""); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -502,6 +507,13 @@ func maintenance(ctx context.Context, st *store.Store, n *notify.Notifier, sched
 			}
 			logger.Info(l.T("log.risk.expired"), slog.Int("findings", len(risks)))
 			n.RisksExpired(ctx, risks)
+		}
+		// Risk-acceptance rules: findings that appeared without a scan of
+		// their host (new rules apply at once from the web handler).
+		if changed, err := st.ApplyRiskRules(ctx, 0); err != nil {
+			logger.Warn(l.T("log.maintenance.failed"), slog.String("error", err.Error()))
+		} else if changed > 0 {
+			logger.Info(l.T("log.risk.rules_applied"), slog.Int64("findings", changed))
 		}
 		n.SLAOverdue(ctx)
 		n.SelfUpdateFinished(ctx, su)

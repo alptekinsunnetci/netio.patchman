@@ -342,7 +342,7 @@ func (s *Server) closeUnreported(ctx context.Context, hostID int64, info protoco
 
 func (s *Server) report(w http.ResponseWriter, r *http.Request, hostID int64) {
 	var rep protocol.Report
-	if err := decodeBody(r, 16<<20, &rep); err != nil || !sanitizeHost(&rep.Host) {
+	if err := decodeBody(r, 48<<20, &rep); err != nil || !sanitizeHost(&rep.Host) {
 		s.fail(w, http.StatusBadRequest, "bad_request")
 		return
 	}
@@ -371,6 +371,12 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, hostID int64) {
 		}
 	}
 	s.syncSoftware(r.Context(), hostID, rep)
+	if rep.Host.Supports(protocol.CapContainers) {
+		cs, imgs := protocol.CleanContainers(rep.Containers, rep.ContainerImages)
+		if err := s.o.Store.SaveContainers(r.Context(), hostID, cs, imgs); err != nil {
+			s.o.Logger.Warn(s.o.L.T("log.api.failed"), slog.String("error", err.Error()))
+		}
+	}
 	s.o.Logger.Info(s.o.L.T("log.api.report"), slog.Int64("host_id", hostID), slog.String("hostname", rep.Host.Hostname),
 		slog.Int("packages", len(rep.Packages)), slog.Int("updates", len(rep.Updates)))
 	s.o.Scanner.Trigger()

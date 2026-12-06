@@ -147,6 +147,7 @@ func (s *Server) renderSchedule(w http.ResponseWriter, r *http.Request, status i
 			}
 		}
 		data["Coverage"] = map[string]int{"Total": len(targets), "Pending": pending, "RemoteOff": remoteOff}
+		data["WindowEnd"] = sc.NextRunAt.Add(sc.Window())
 	}
 	d := s.page(r, title, "schedules")
 	d.Error = errMsg
@@ -193,6 +194,7 @@ func (s *Server) parseScheduleForm(r *http.Request, sc *store.Schedule) []string
 	sc.Name = strings.TrimSpace(r.PostFormValue("name"))
 	sc.Enabled = r.PostFormValue("enabled") == "1"
 	sc.Reboot = r.PostFormValue("reboot") == "1"
+	sc.RequireApproval = r.PostFormValue("require_approval") == "1"
 	sc.JobType = r.PostFormValue("job_type")
 	sc.Target = r.PostFormValue("target")
 	sc.OSID = strings.TrimSpace(r.PostFormValue("os_id"))
@@ -261,7 +263,8 @@ func (s *Server) parseScheduleForm(r *http.Request, sc *store.Schedule) []string
 
 func scheduleAuditDetails(sc store.Schedule) string {
 	d := "type=" + sc.JobType + " days=" + strconv.Itoa(sc.Days) + " time=" + schedule.Clock(sc.Minute) +
-		" window=" + strconv.Itoa(sc.WindowMinutes) + " target=" + sc.Target + " enabled=" + strconv.FormatBool(sc.Enabled) + " reboot=" + strconv.FormatBool(sc.Reboot)
+		" window=" + strconv.Itoa(sc.WindowMinutes) + " target=" + sc.Target + " enabled=" + strconv.FormatBool(sc.Enabled) + " reboot=" + strconv.FormatBool(sc.Reboot) +
+		" approval=" + strconv.FormatBool(sc.RequireApproval)
 	if sc.OSID != "" {
 		d += " os=" + sc.OSID
 	}
@@ -325,6 +328,33 @@ func (s *Server) scheduleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "schedule.delete", sc.Name, "schedule_id="+strconv.FormatInt(sc.ID, 10))
 	s.redirect(w, r, "/schedules", "success", s.l.T("schedule.deleted", "name", sc.Name))
+}
+
+// scheduleApprove approves the schedule's next window (the one shown to the
+// user: a window that moved on meanwhile is not approved).
+func (s *Server) scheduleApprove(w http.ResponseWriter, r *http.Request) {
+	sc, ok := s.scheduleOr404(w, r)
+	if !ok {
+		return
+	}
+	back := "/schedules/" + strconv.FormatInt(sc.ID, 10)
+	unix, err := strconv.ParseInt(r.PostFormValue("window"), 10, 64)
+	if err != nil || unix <= 0 {
+		s.redirect(w, r, back, "error", s.l.T("schedule.approve_changed"))
+		return
+	}
+	window := time.Unix(unix, 0).UTC()
+	err = s.st.ApproveSchedule(r.Context(), sc.ID, window, sessionFrom(r).user.ID)
+	if errors.Is(err, store.ErrWindowChanged) {
+		s.redirect(w, r, back, "error", s.l.T("schedule.approve_changed"))
+		return
+	}
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.audit(r, "schedule.approve", sc.Name, "schedule_id="+strconv.FormatInt(sc.ID, 10)+" window="+strconv.FormatInt(unix, 10))
+	s.redirect(w, r, back, "success", s.l.T("schedule.approved_done", "start", s.f.Long(window)))
 }
 
 // scheduleRunNow runs a schedule immediately with a window starting now. The

@@ -29,6 +29,9 @@
       <label class="field"><span class="field__label">{{t "compliance.policies.coverage_min"}}</span>
         <input class="field__input" type="number" name="compliance_coverage_min" min="0" max="100" value="{{$cfg.ComplianceCoverageMin}}" required>
         <span class="field__hint">{{t "compliance.policies.coverage_min_hint"}}</span></label>
+      <label class="field"><span class="field__label">{{t "compliance.policies.client_coverage_min"}}</span>
+        <input class="field__input" type="number" name="compliance_client_coverage_min" min="0" max="100" value="{{$cfg.ComplianceClientCoverageMin}}" required>
+        <span class="field__hint">{{t "compliance.policies.client_coverage_min_hint"}}</span></label>
       <label class="field"><span class="field__label">{{t "compliance.policies.patch_failure_max"}}</span>
         <input class="field__input" type="number" name="compliance_patch_failure_max" min="0" max="100" value="{{$cfg.CompliancePatchFailMax}}" required>
         <span class="field__hint">{{t "compliance.policies.patch_failure_max_hint"}}</span></label>

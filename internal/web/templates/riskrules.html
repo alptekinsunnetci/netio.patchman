@@ -1,0 +1,89 @@
+{{define "body"}}{{template "shell" .}}{{end}}
+
+{{define "content"}}
+{{$d := .Data}}{{$root := .}}{{$f := $d.Form}}
+<header class="pagehead">
+  <div>
+    <h1 class="pagehead__title">{{t "nav.risk_rules"}}</h1>
+    <p class="pagehead__sub">{{t "riskrule.subtitle"}}</p>
+  </div>
+</header>
+
+<section class="panel panel--flush">
+  {{if $d.Rules}}
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>{{t "riskrule.field.name"}}</th><th>{{t "riskrule.field.match"}}</th><th>{{t "riskrule.field.status"}}</th><th>{{t "riskrule.field.expires"}}</th><th>{{t "riskrule.field.findings"}}</th><th></th></tr></thead>
+    <tbody>
+    {{range $d.Rules}}
+    <tr>
+      <td>{{.Name}}{{if not (.Active $d.Now)}} <span class="pill pill--muted">{{if .Expired $d.Now}}{{t "riskrule.expired"}}{{else}}{{t "riskrule.paused_label"}}{{end}}</span>{{end}}
+        <div class="cell-sub">{{.Note}}</div>
+        <div class="cell-sub">{{t "riskrule.created_by" "name" (or .CreatedBy "—") "date" (date .CreatedAt)}}</div></td>
+      <td>
+        {{with .CVEPattern}}<div><span class="muted">{{t "riskrule.field.cve"}}:</span> <span class="mono">{{.}}</span></div>{{end}}
+        {{with .PackagePattern}}<div><span class="muted">{{t "riskrule.field.package"}}:</span> <span class="mono">{{.}}</span></div>{{end}}
+        <div class="cell-sub">{{if .GroupName}}{{t "riskrule.group_value" "name" .GroupName}}{{else}}{{t "riskrule.all_hosts"}}{{end}}
+          · {{if .MaxSeverity}}{{t "riskrule.max_severity_value" "severity" (t (printf "severity.%s" .MaxSeverity))}}{{else}}{{t "riskrule.any_severity"}}{{end}}
+          {{if .IncludeKEV}}· {{t "riskrule.with_kev"}}{{end}}</div>
+      </td>
+      <td>{{statusLabel .Status}}</td>
+      <td>{{if .ExpiresAt.IsZero}}<span class="muted">{{t "riskrule.no_expiry"}}</span>{{else}}{{date .ExpiresAt}}{{end}}</td>
+      <td class="num">{{.Findings}}<div class="cell-sub">{{t "riskrule.applied_total" "count" .AppliedCount}}</div></td>
+      <td class="actions">
+        {{if $root.User.CanOperate}}
+        <form method="post" action="/risk-rules/{{.ID}}/toggle">{{template "csrf" $root}}<button class="button button--sm button--ghost" type="submit"{{if .Expired $d.Now}} disabled{{end}}>{{if .Enabled}}{{t "riskrule.pause"}}{{else}}{{t "riskrule.resume"}}{{end}}</button></form>
+        <form method="post" action="/risk-rules/{{.ID}}/delete" data-confirm="{{t "riskrule.delete_confirm" "name" .Name "count" .Findings}}">{{template "csrf" $root}}<button class="button button--sm button--danger" type="submit">{{t "common.delete"}}</button></form>
+        {{end}}
+      </td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{else}}
+  <p class="empty">{{t "riskrule.empty"}}</p>
+  {{end}}
+</section>
+
+{{if $root.User.CanOperate}}
+<section class="panel">
+  <h2 class="panel__title">{{t "riskrule.new"}}</h2>
+  {{with .Error}}<p class="alert alert--error" role="alert">{{.}}</p>{{end}}
+  <form class="form" method="post" action="/risk-rules">
+    {{template "csrf" $root}}
+    <div class="form-grid">
+      <label class="field"><span class="field__label">{{t "riskrule.field.name"}}</span>
+        <input class="field__input" type="text" name="name" value="{{index $f "name"}}" maxlength="100" required></label>
+      <label class="field"><span class="field__label">{{t "riskrule.field.cve"}}</span>
+        <input class="field__input mono" type="text" name="cve_pattern" value="{{index $f "cve_pattern"}}" maxlength="100" placeholder="CVE-2024-*">
+        <span class="field__hint">{{t "riskrule.cve_hint"}}</span></label>
+      <label class="field"><span class="field__label">{{t "riskrule.field.package"}}</span>
+        <input class="field__input mono" type="text" name="package_pattern" value="{{index $f "package_pattern"}}" maxlength="200" placeholder="linux-image-*">
+        <span class="field__hint">{{t "riskrule.package_hint"}}</span></label>
+      <label class="field"><span class="field__label">{{t "riskrule.field.group"}}</span>
+        <select class="field__input" name="group_id"><option value="">{{t "riskrule.all_hosts"}}</option>
+          {{range $d.Groups}}<option value="{{.ID}}"{{if eq (index $f "group_id") (printf "%d" .ID)}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+      <label class="field"><span class="field__label">{{t "riskrule.field.max_severity"}}</span>
+        <select class="field__input" name="max_severity"><option value="">{{t "riskrule.any_severity"}}</option>
+          {{range $d.Severities}}<option value="{{.}}"{{if eq (index $f "max_severity") .}} selected{{end}}>{{t "riskrule.up_to" "severity" (t (printf "severity.%s" .))}}</option>{{end}}</select></label>
+      <label class="field"><span class="field__label">{{t "riskrule.field.status"}}</span>
+        <select class="field__input" name="status">
+          <option value="accepted_risk"{{if eq (index $f "status") "accepted_risk"}} selected{{end}}>{{statusLabel "accepted_risk"}}</option>
+          <option value="false_positive"{{if eq (index $f "status") "false_positive"}} selected{{end}}>{{statusLabel "false_positive"}}</option>
+        </select></label>
+      <label class="field"><span class="field__label">{{t "vuln.risk_days"}}</span>
+        <select class="field__input" name="risk_days">
+          {{range $d.RiskOptions}}<option value="{{.}}"{{if eq (index $f "risk_days") (printf "%d" .)}} selected{{end}}>{{riskTerm .}}</option>{{end}}
+        </select>
+        <span class="field__hint">{{t "riskrule.term_hint"}}</span></label>
+    </div>
+    <label class="field"><span class="field__label">{{t "riskrule.field.note"}}</span>
+      <input class="field__input" type="text" name="note" value="{{index $f "note"}}" maxlength="1000" required placeholder="{{t "vuln.status_note_placeholder"}}"></label>
+    <label class="check-label"><input type="checkbox" name="include_kev" value="1"{{if eq (index $f "include_kev") "1"}} checked{{end}}> {{t "riskrule.include_kev"}}</label>
+    <p class="field__hint">{{t "riskrule.form_hint"}}</p>
+    <div><button class="button button--primary" type="submit">{{t "riskrule.create"}}</button></div>
+  </form>
+</section>
+{{end}}
+{{end}}

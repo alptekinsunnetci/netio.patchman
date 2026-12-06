@@ -83,6 +83,9 @@ bekleyen KB güncellemelerini bildirir; sunucu bunların hangi CVE'leri kapattı
 | Sunucu ↔ veritabanı | Tüm veri | İç ağ, salt okunur birimden okunan üretilmiş parola |
 | Sunucu ↔ internet | Herkese açık güvenlik verisi | Sabit ve değiştirilebilir adreslere HTTPS; yanıtlar veri olarak işlenir, asla çalıştırılmaz |
 | Sunucu ↔ Docker ana makinesi | Kendini güncelleme (isteğe bağlı) | Updater konteyneri yalnızca `updater` profiliyle vardır; istekten hiçbir girdi almaz |
+| Sunucu ↔ kimlik sağlayıcı | OIDC ile giriş (isteğe bağlı) | HTTPS keşif ve token istekleri, PKCE'li yetkilendirme kodu akışı, sağlayıcının JWKS'ine göre doğrulanan imzalı ID token (yayıncı, hedef kitle, süre, nonce) |
+| Sunucu ↔ dizin | LDAP ile giriş (isteğe bağlı) | `ldaps://` ya da StartTLS (düz bağlantı yalnızca localhost'a), isteğe bağlı iç kök sertifika, kaçışlı arama filtresi, parola kullanıcının kendi bind'iyle denetlenir |
+| Ajan ↔ konteynerler | İmaj envanteri (Linux, isteğe bağlı) | Konteyner köküne `os.Root` ile salt okuma erişimi (sembolik bağlantıyla dışarı çıkılamaz), konteyner içinde komut çalıştırılmaz |
 
 **Ajan, hangi işleri çalıştıracağı konusunda sunucuya güvenir.** Bu yüzden en değerli hedef sunucudur: onu ele geçiren
 her yönetilen sunucuda paket güncelleyebilir, servisleri ve sunucuyu yeniden başlatabilir (ancak komut gönderemez, aşağıya
@@ -104,6 +107,12 @@ bakın). İmza anahtarı olmayan ajanlara root olarak çalışacak kendi ajan do
   kendisi. Yeniden başlatma yalnızca açık bir `reboot` işiyle (veya yeniden başlatma seçeneği açık bir zamanlamayla)
   olur ve sonuç sunucuya ulaşsın diye bir dakika ertelenir.
 - `PATCHMAN_REMOTE_UPDATES=false` sunucuyu yalnızca envanter gönderen hale getirir; paket işi çalıştırmaz.
+- **Konteynerler** (Linux, `PATCHMAN_CONTAINERS`): Ajan çalışan konteynerleri `docker`/`podman ps` ve `inspect` ile
+  listeler, ardından her imajın `os-release` dosyasını ve paket veritabanını konteynerin kök dosya sistemi üzerinden
+  (`/proc/<pid>/root` ya da overlay dizini) okur. Kök `os.Root` ile açılır; konteyner içindeki bir sembolik bağlantı
+  sunucudaki bir dosyayı gösteremez. Konteyner içinde hiçbir şey çalıştırılmaz; rpm veritabanı sunucudaki
+  `rpm --root` ile (yalnızca sorgu) okunur. Konteyner verisi sunucuda doğrulanır, boyutu sınırlanır ve sunucu
+  bulgularından ayrı tutulur.
 - **Kimlik bilgileri:** kayıt anahtarı yalnızca kayıt için bir kez kullanılır; sonrasında ajan kendi sırrıyla (32 rastgele
   bayt) kimlik doğrular. Sır durum dizininde tutulur (`/var/lib/netio-patchman`, izin 0700; Windows'ta
   `C:\ProgramData\netio-patchman`). Sunucu yalnızca SHA-256 özetini saklar. Sunucu panelden silinince sır geçersiz olur.
@@ -133,6 +142,19 @@ bakın). İmza anahtarı olmayan ajanlara root olarak çalışacak kendi ajan do
   12 saat işlem yapılmazsa oturum biter.
 - İki adımlı doğrulama: TOTP (RFC 6238), tekrar kullanılan kodlar reddedilir, özetleri saklanan on tek kullanımlık
   kurtarma kodu. Yöneticiler tüm kullanıcılar için zorunlu kılabilir; bekleyen ikinci adım bellekte 5 dakika ve 5 deneme tutulur.
+- İkinci adım olarak geçiş anahtarları (WebAuthn): ES256, EdDSA veya RS256 açık anahtarlar; sunucu güvenen taraf kimliği
+  özetini (HTTPS temel adresinden), kullanıcı varlığı bayrağını, tek kullanımlık ve bellekte tutulan sınamayı, kaynağı
+  (origin) ve imza sayacını denetler (geri giden sayaç reddedilir). Onay belgesi (attestation) doğrulanmaz: geçiş anahtarı
+  bir modeli değil, sahipliği kanıtlar.
+- Tek oturum açma (OIDC): PKCE'li (S256) yetkilendirme kodu akışı, kısa ömürlü bir çereze bağlı state ve nonce; ID token
+  imzası (sağlayıcının JWKS'indeki RS/PS/ES anahtarları), yayıncı, hedef kitle/azp, süre ve nonce doğrulanır; sağlayıcının
+  doğrulanmamış dediği adresler reddedilir. OIDC hesaplarının yerel parolası yoktur, sağlayıcının çok adımlı girişini kullanır.
+- LDAP/Active Directory: Hizmet hesabı (ya da anonim bind) kullanıcıyı kaçışlı bir filtreyle arar, tam olarak bir kayıt
+  eşleşmelidir, parola kullanıcının kendi bind'iyle denetlenir; boş parola reddedilir. Parolalar yalnızca `ldaps://` ya da
+  StartTLS üzerinden gönderilir (düz bağlantı yalnızca localhost'a).
+- Dış hesaplar sağlayıcı kimliği (subject) ya da dizin DN'siyle bağlanır; aynı e-postalı yerel hesap dış bir girişle hiçbir
+  zaman devralınmaz. Grup eşlemeleri rolü ve sunucu grubu sınırını her girişte belirler; son yönetici rolünü kaybetmez.
+  `reset-password` her hesabı yerel hesaba çevirir (acil erişim).
 - Hatalı girişler IP adresi başına sınırlıdır (15 dakikada 8); hatalı API anahtarları ve ajan sırları da öyle.
 
 **Yetkilendirme**
@@ -165,6 +187,8 @@ bakın). İmza anahtarı olmayan ajanlara root olarak çalışacak kendi ajan do
 | Oturum anahtarları, kayıt anahtarları, ajan sırları, API anahtarları, MFA kurtarma kodları | Yalnızca SHA-256 özeti |
 | TOTP gizli anahtarları | Düz (kodu doğrulamak için gerekir) |
 | SMTP parolası, kanal anahtarları ve webhook sırları | Veritabanında düz (gönderim için gerekir); panelde hiçbir zaman tam gösterilmez, kaydedilen hata mesajlarından çıkarılır |
+| OIDC istemci gizli anahtarı, LDAP hizmet hesabı parolası | Veritabanında düz (kullanıcı girişi için gerekir); panelde gösterilmez, denetim kaydına yazılmaz |
+| Geçiş anahtarı açık anahtarları | Düz (açık anahtardır; gizli anahtar sunucuya hiç ulaşmaz) |
 | Veritabanı parolası | İlk açılışta `netio-patchman-db` birimine üretilir, sunucuya salt okunur bağlanır |
 | Envanter, bulgular, işler, denetim kaydı, kanıtlar | Veritabanı |
 
@@ -187,6 +211,7 @@ Sunucuya internetten gelen bağlantı gerekmez. Sunucu şu adreslere salt okuma 
 | Microsoft Security Update Guide | Windows KB güncellemelerinin kapattığı CVE'ler | `PATCHMAN_MSRC_URL` |
 | endoflife.date | Destek takvimleri | `PATCHMAN_EOL_URL` |
 | GitHub'daki `VERSION` dosyası | Yeni sürüm bildirimi (yalnızca User-Agent gönderilir) | `PATCHMAN_UPDATE_CHECK_URL=off` kapatır |
+| Kimlik sağlayıcınız / dizininiz | Giriş (yalnızca yapılandırıldıysa) | Sistem Ayarları → Oturum açma |
 
 Her adres değiştirilebilir (örneğin iç ağdaki bir yansıya) veya özellik kapatılabilir. Bu isteklerle ağınızdan envanter
 ya da sunucu bilgisi çıkmaz; OSV sorguları yalnızca paket adı ve sürümünü içerir. Bildirimler yalnızca tanımladığınız

@@ -1,0 +1,97 @@
+{{define "body"}}{{template "shell" .}}{{end}}
+
+{{define "content"}}
+{{$d := .Data}}{{$f := $d.Form}}{{$root := .}}
+<nav class="breadcrumb"><a href="/settings">{{t "nav.settings"}}</a> / <span>{{t "sso.title"}}</span></nav>
+<header class="pagehead">
+  <div>
+    <h1 class="pagehead__title">{{t "sso.title"}}</h1>
+    <p class="pagehead__sub">{{t "sso.subtitle"}}</p>
+  </div>
+</header>
+{{template "settingsnav" "auth"}}
+{{with $d.Notice}}<p class="alert alert--success" role="status">{{.}}</p>{{end}}
+<p class="muted">{{t "sso.users_by_source" "local" (index $d.Counts "local") "oidc" (index $d.Counts "oidc") "ldap" (index $d.Counts "ldap")}}</p>
+
+<form class="form" method="post" action="/settings/auth">
+  {{template "csrf" $root}}
+  <section class="panel" id="oidc">
+    <h2 class="panel__title">{{t "sso.oidc.title"}}</h2>
+    <p class="field__hint">{{t "sso.oidc.intro"}}</p>
+    <label class="check-label"><input type="checkbox" name="oidc_enabled" value="1"{{if $f.OIDCEnabled}} checked{{end}}> {{t "sso.oidc.enabled"}}</label>
+    <div class="form-grid">
+      <label class="field"><span class="field__label">{{t "sso.oidc.issuer"}}</span>
+        <input class="field__input" type="url" name="oidc_issuer" value="{{$f.OIDCIssuer}}" placeholder="https://id.your-domain/realms/main">
+        <span class="field__hint">{{t "sso.oidc.issuer_hint"}}</span></label>
+      <label class="field"><span class="field__label">{{t "sso.oidc.name"}}</span>
+        <input class="field__input" type="text" name="oidc_name" value="{{$f.OIDCName}}" maxlength="60">
+        <span class="field__hint">{{t "sso.oidc.name_hint"}}</span></label>
+      <label class="field"><span class="field__label">{{t "sso.oidc.client_id"}}</span>
+        <input class="field__input mono" type="text" name="oidc_client_id" value="{{$f.OIDCClientID}}" autocomplete="off"></label>
+      <label class="field"><span class="field__label">{{t "sso.oidc.client_secret"}}</span>
+        <input class="field__input" type="password" name="oidc_client_secret" value="" autocomplete="new-password" placeholder="{{if $d.SecretSet}}{{t "sso.secret_set"}}{{end}}">
+        {{if $d.SecretSet}}<label class="check-label"><input type="checkbox" name="oidc_client_secret_clear" value="1"> {{t "sso.secret_clear"}}</label>{{end}}</label>
+      <label class="field"><span class="field__label">{{t "sso.oidc.scopes"}}</span>
+        <input class="field__input mono" type="text" name="oidc_scopes" value="{{$f.OIDCScopes}}">
+        <span class="field__hint">{{t "sso.default_value" "value" $d.Defaults.Scopes}}</span></label>
+      <label class="field"><span class="field__label">{{t "sso.oidc.groups_claim"}}</span>
+        <input class="field__input mono" type="text" name="oidc_groups_claim" value="{{$f.OIDCGroupsClaim}}">
+        <span class="field__hint">{{t "sso.oidc.groups_claim_hint"}}</span></label>
+    </div>
+    <div class="field"><span class="field__label">{{t "sso.oidc.redirect_uri"}}</span>
+      <span class="copy"><input class="field__input mono" type="text" value="{{$d.RedirectURI}}" readonly id="oidc-redirect"><button class="button button--sm" type="button" data-copy="oidc-redirect">{{t "common.copy"}}</button></span>
+      <span class="field__hint">{{t "sso.oidc.redirect_hint"}}</span></div>
+  </section>
+
+  <section class="panel" id="ldap">
+    <h2 class="panel__title">{{t "sso.ldap.title"}}</h2>
+    <p class="field__hint">{{t "sso.ldap.intro"}}</p>
+    <label class="check-label"><input type="checkbox" name="ldap_enabled" value="1"{{if $f.LDAPEnabled}} checked{{end}}> {{t "sso.ldap.enabled"}}</label>
+    <div class="form-grid">
+      <label class="field"><span class="field__label">{{t "sso.ldap.url"}}</span>
+        <input class="field__input mono" type="text" name="ldap_url" value="{{$f.LDAPURL}}" placeholder="ldaps://dc1.your-domain:636">
+        <span class="field__hint">{{t "sso.ldap.url_hint"}}</span></label>
+      <label class="field"><span class="field__label">{{t "sso.ldap.base_dn"}}</span>
+        <input class="field__input mono" type="text" name="ldap_base_dn" value="{{$f.LDAPBaseDN}}" placeholder="DC=your-domain,DC=local"></label>
+      <label class="field"><span class="field__label">{{t "sso.ldap.bind_dn"}}</span>
+        <input class="field__input mono" type="text" name="ldap_bind_dn" value="{{$f.LDAPBindDN}}" autocomplete="off" placeholder="CN=svc-patchman,OU=Service,DC=your-domain,DC=local">
+        <span class="field__hint">{{t "sso.ldap.bind_dn_hint"}}</span></label>
+      <label class="field"><span class="field__label">{{t "sso.ldap.bind_password"}}</span>
+        <input class="field__input" type="password" name="ldap_bind_password" value="" autocomplete="new-password" placeholder="{{if $d.BindPassSet}}{{t "sso.secret_set"}}{{end}}">
+        {{if $d.BindPassSet}}<label class="check-label"><input type="checkbox" name="ldap_bind_password_clear" value="1"> {{t "sso.secret_clear"}}</label>{{end}}</label>
+      <label class="field"><span class="field__label">{{t "sso.ldap.user_filter"}}</span>
+        <input class="field__input mono" type="text" name="ldap_user_filter" value="{{$f.LDAPUserFilter}}">
+        <span class="field__hint">{{t "sso.ldap.user_filter_hint"}}</span></label>
+      <label class="field"><span class="field__label">{{t "sso.ldap.group_attr"}}</span>
+        <input class="field__input mono" type="text" name="ldap_group_attr" value="{{$f.LDAPGroupAttr}}">
+        <span class="field__hint">{{t "sso.default_value" "value" $d.Defaults.GroupAttr}}</span></label>
+    </div>
+    <label class="check-label"><input type="checkbox" name="ldap_starttls" value="1"{{if $f.LDAPStartTLS}} checked{{end}}> {{t "sso.ldap.starttls"}}</label>
+    <label class="field"><span class="field__label">{{t "sso.ldap.ca"}}</span>
+      <textarea class="field__input mono" name="ldap_ca" rows="4" placeholder="-----BEGIN CERTIFICATE-----">{{$f.LDAPCACert}}</textarea>
+      <span class="field__hint">{{t "sso.ldap.ca_hint"}}</span></label>
+    <div><button class="button" type="submit" formaction="/settings/auth/ldap-test">{{t "sso.ldap.test"}}</button></div>
+  </section>
+
+  <section class="panel" id="mapping">
+    <h2 class="panel__title">{{t "sso.mapping.title"}}</h2>
+    <p class="field__hint">{{t "sso.mapping.intro"}}</p>
+    <div class="form-grid">
+      <label class="field"><span class="field__label">{{t "sso.role_map"}}</span>
+        <textarea class="field__input mono" name="role_map" rows="5" placeholder="patch-admins = admin&#10;CN=Ops,OU=Groups,DC=your-domain,DC=local = operator">{{$f.RoleMap}}</textarea>
+        <span class="field__hint">{{t "sso.role_map_hint"}}</span></label>
+      <label class="field"><span class="field__label">{{t "sso.scope_map"}}</span>
+        <textarea class="field__input mono" name="scope_map" rows="5" placeholder="web-team = Web, Proxy">{{$f.ScopeMap}}</textarea>
+        <span class="field__hint">{{t "sso.scope_map_hint"}}</span></label>
+    </div>
+    <label class="field"><span class="field__label">{{t "sso.default_role"}}</span>
+      <select class="field__input" name="default_role">
+        <option value=""{{if eq $f.DefaultRole ""}} selected{{end}}>{{t "sso.default_role.none"}}</option>
+        {{range $d.Roles}}<option value="{{.}}"{{if eq $f.DefaultRole .}} selected{{end}}>{{roleLabel .}}</option>{{end}}
+      </select>
+      <span class="field__hint">{{t "sso.default_role_hint"}}</span></label>
+  </section>
+  <p class="alert alert--info">{{t "sso.break_glass"}}</p>
+  <div class="button-row"><button class="button button--primary" type="submit">{{t "common.save"}}</button></div>
+</form>
+{{end}}

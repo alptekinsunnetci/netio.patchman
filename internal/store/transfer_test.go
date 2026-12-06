@@ -77,7 +77,7 @@ func populate(t *testing.T, s *Store) {
 	must(s.SetHostExclude(ctx, hosts[0], []string{"mysql-*"}))
 	must(s.SetUserGroups(ctx, op, true, []int64{g}))
 	sc, err := s.CreateSchedule(ctx, Schedule{Name: "Gece", Enabled: true, JobType: protocol.JobUpgradeSecurity, Days: 127, Minute: 120, WindowMinutes: 60,
-		Target: TargetHosts, HostIDs: hosts[:1], NextRunAt: time.Now().Add(time.Hour), Reboot: true}, admin)
+		Target: TargetHosts, HostIDs: hosts[:1], NextRunAt: time.Now().Add(time.Hour), Reboot: true, RequireApproval: true}, admin)
 	must(err)
 	_, err = s.CreateSchedule(ctx, Schedule{Name: "Grup", Enabled: true, JobType: protocol.JobUpgradeAll, Days: 1, Minute: 0, WindowMinutes: 30,
 		Target: TargetGroup, GroupID: g}, 0)
@@ -144,6 +144,30 @@ func populate(t *testing.T, s *Store) {
 		[]AssessmentEvidence{{Profile: "isms", Control: "ISMS-12", EvidenceID: ev[0].ID, Relevance: "manual"}})
 	must(err)
 	must(s.SaveControlSetting(ctx, ControlSetting{Profile: "itsm", Control: "ITSM-08", Applicable: false, Justification: "Hizmet masası yok", UpdatedBy: "op@example.test"}))
+	_, err = s.AddPasskey(ctx, Passkey{UserID: op, CredentialID: "Y3JlZA", PublicKey: "a2V5", Algorithm: -7, SignCount: 3, Name: "Güvenlik anahtarı"})
+	must(err)
+	_, err = s.CreateRiskRule(ctx, RiskRule{Name: "Çekirdek", PackagePattern: "linux-*", GroupID: g, MaxSeverity: "high", Status: StatusAcceptedRisk,
+		Note: "canlı yama", ExpiresAt: time.Now().Add(24 * time.Hour), Enabled: true}, op)
+	must(err)
+	_, err = s.CreateRiskRule(ctx, RiskRule{Name: "Yanlış", CVEPattern: "CVE-2026-0002", Status: StatusFalsePositive, Note: "etkilenmiyor", Enabled: true}, admin)
+	must(err)
+	_, err = s.ApplyRiskRules(ctx, 0)
+	must(err)
+	must(s.ApproveSchedule(ctx, sc, mustSchedule(t, s, sc).NextRunAt, op))
+	img := "sha256:" + strings.Repeat("ab", 32)
+	must(s.SaveContainers(ctx, hosts[0], []protocol.Container{{ID: strings.Repeat("c", 64), Name: "web", Image: "nginx:1.27", ImageID: img, Runtime: "docker"}},
+		[]protocol.ContainerImage{{ID: img, OSID: "debian", OSVersionID: "12", OSName: "Debian GNU/Linux 12 (bookworm)", PackageManager: "dpkg",
+			Packages: []protocol.Package{{Name: "libssl3", Version: "3.0.11-1", Arch: "amd64", SourceName: "openssl", SourceVersion: "3.0.11-1"}}}}))
+	must(s.SaveContainerFindings(ctx, hosts[0], img, "Debian:12", []DetectedFinding{{CVEID: "CVE-2026-0001", PackageName: "openssl", InstalledVersion: "3.0.11-1", FixedVersion: "3.0.13-1"}}))
+}
+
+func mustSchedule(t *testing.T, s *Store, id int64) Schedule {
+	t.Helper()
+	sc, err := s.ScheduleByID(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sc
 }
 
 // dump returns every table's rows as sorted, type-normalized strings.

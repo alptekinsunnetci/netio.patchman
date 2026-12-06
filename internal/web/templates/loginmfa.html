@@ -8,13 +8,21 @@
     <form class="form" method="post" action="/login/mfa">
       <h1 class="form__title">{{t "mfa.login.heading"}}</h1>
       {{template "flash" .}}
-      <p class="auth__hint">{{t "mfa.login.body"}}</p>
+      {{with .Data.Passkey}}
+      <p class="auth__hint">{{t "passkey.login.body"}}</p>
+      {{template "passkeyfields"}}
+      <button class="button button--primary button--block" type="button" data-passkey-get="{{.}}" data-passkey-submit hidden>{{template "icon" "key"}}{{t "passkey.login.button"}}</button>
+      <p class="alert alert--error" data-passkey-error hidden>{{t "passkey.error.browser"}}</p>
+      <p class="field__hint" data-passkey-unsupported hidden>{{t "passkey.unsupported"}}</p>
+      <p class="auth__or"><span>{{t "login.or"}}</span></p>
+      {{end}}
+      <p class="auth__hint">{{if .Data.TOTP}}{{t "mfa.login.body"}}{{else}}{{t "passkey.login.recovery_body"}}{{end}}</p>
       <label class="field">
-        <span class="field__label">{{t "mfa.field.code"}}</span>
-        <input class="field__input mono" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required autofocus>
-        <span class="field__hint">{{t "mfa.login.recovery_hint"}}</span>
+        <span class="field__label">{{if .Data.TOTP}}{{t "mfa.field.code"}}{{else}}{{t "mfa.field.recovery_code"}}{{end}}</span>
+        <input class="field__input mono" type="text" name="code" inputmode="{{if .Data.TOTP}}numeric{{else}}text{{end}}" autocomplete="one-time-code" maxlength="20"{{if not .Data.Passkey}} required autofocus{{end}}>
+        {{if .Data.TOTP}}<span class="field__hint">{{t "mfa.login.recovery_hint"}}</span>{{end}}
       </label>
-      <button class="button button--primary button--block" type="submit">{{t "mfa.login.submit"}}</button>
+      <button class="button{{if not .Data.Passkey}} button--primary{{end}} button--block" type="submit">{{t "mfa.login.submit"}}</button>
       <p class="auth__hint"><a href="/login">{{t "mfa.login.back"}}</a></p>
     </form>
     {{template "langlinks" .}}

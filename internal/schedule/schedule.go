@@ -4,7 +4,10 @@
 // display time zone and queues an update job on every targeted host that has
 // pending updates. Jobs carry the end of the maintenance window; an agent
 // that does not check in before then never receives the job (it expires),
-// so updates are not applied outside the window. Servers are never rebooted.
+// so updates are not applied outside the window. Hosts are rebooted only with
+// the schedule's reboot option. A schedule that requires approval holds each
+// window until an operator approves it; a window that ends unapproved is
+// skipped.
 package schedule
 
 import (
@@ -195,6 +198,10 @@ func (r *Runner) runDue(ctx context.Context, sc store.Schedule, now time.Time) {
 	link := "/schedules/" + strconv.FormatInt(sc.ID, 10)
 	next := Next(sc.Days, sc.Minute, r.Zone.Location(), now)
 	end := sc.NextRunAt.Add(sc.Window())
+	if !sc.Approved() {
+		r.awaitApproval(ctx, sc, now, next, end)
+		return
+	}
 	if !now.Before(end) {
 		// The server was not running during the whole window.
 		if err := r.Store.SetScheduleNextRun(ctx, sc.ID, next); err != nil {
@@ -220,6 +227,34 @@ func (r *Runner) runDue(ctx context.Context, sc store.Schedule, now time.Time) {
 		_ = r.Store.AddNotification(ctx, store.LevelInfo, "schedule_ran", map[string]string{
 			"name": sc.Name, "job_type": sc.JobType, "count": strconv.Itoa(res.Queued),
 		}, link)
+	}
+}
+
+// awaitApproval holds a started window that was not approved: the request
+// is announced once, and a window that ends unapproved is skipped.
+func (r *Runner) awaitApproval(ctx context.Context, sc store.Schedule, now, next, end time.Time) {
+	link := "/schedules/" + strconv.FormatInt(sc.ID, 10)
+	if !now.Before(end) {
+		if err := r.Store.SetScheduleNextRun(ctx, sc.ID, next); err != nil {
+			r.Logger.Warn(r.L.T("log.schedule.failed"), slog.String("error", err.Error()))
+			return
+		}
+		_ = r.Store.AddNotification(ctx, store.LevelWarning, "schedule_not_approved", map[string]string{"name": sc.Name}, link)
+		r.Logger.Warn(r.L.T("log.schedule.not_approved"), slog.String("schedule", sc.Name), slog.Time("window_start", sc.NextRunAt))
+		_ = r.Store.Audit(ctx, store.AuditEntry{Action: "schedule.skip_unapproved", Target: sc.Name,
+			Details: "schedule_id=" + strconv.FormatInt(sc.ID, 10) + " window=" + strconv.FormatInt(sc.NextRunAt.Unix(), 10)})
+		return
+	}
+	first, err := r.Store.MarkScheduleAwaiting(ctx, sc.ID, sc.NextRunAt)
+	if err != nil {
+		r.Logger.Warn(r.L.T("log.schedule.failed"), slog.String("error", err.Error()))
+		return
+	}
+	if first {
+		_ = r.Store.AddNotification(ctx, store.LevelWarning, "schedule_approval", map[string]string{
+			"name": sc.Name, "job_type": sc.JobType, "minutes": strconv.Itoa(int(end.Sub(now).Minutes())),
+		}, link)
+		r.Logger.Info(r.L.T("log.schedule.awaiting"), slog.String("schedule", sc.Name), slog.Time("window_end", end))
 	}
 }
 

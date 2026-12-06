@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -217,6 +218,9 @@ func (s *Scanner) ScanHost(ctx context.Context, hostID int64) error {
 	if host.OSID == protocol.OSWindows {
 		return s.scanWindows(ctx, host)
 	}
+	if err := s.scanContainers(ctx, host); err != nil {
+		return err
+	}
 	target := TargetFor(host.HostInfo())
 	if !target.Supported() {
 		return st.MarkScanned(ctx, hostID)
@@ -228,7 +232,64 @@ func (s *Scanner) ScanHost(ctx context.Context, hostID int64) error {
 	pkgs = ActiveKernelPackages(pkgs, host.Kernel)
 	pkgs = ApplyKernelCare(pkgs, host.Kernel, host.KernelEffective)
 	start := time.Now()
+	detected, nQueries, nStale, err := s.match(ctx, target, pkgs, host.LivepatchCVEs)
+	if err != nil {
+		return err
+	}
 
+	// 5. Reconcile.
+	list := make([]store.DetectedFinding, 0, len(detected))
+	for _, d := range detected {
+		list = append(list, d)
+	}
+	created, err := st.ApplyFindings(ctx, hostID, list)
+	if err != nil {
+		return err
+	}
+	s.o.Logger.Info(s.o.L.T("log.scan.host_done"),
+		slog.String("hostname", host.Hostname), slog.Int("packages", len(pkgs)), slog.Int("queries", nQueries),
+		slog.Int("osv_requests", nStale), slog.Int("findings", len(list)), slog.Int("new_findings", created),
+		slog.Duration("duration", time.Since(start).Round(time.Millisecond)))
+	return st.MarkScanned(ctx, hostID)
+}
+
+// scanContainers matches the packages of the host's container images (each
+// with its own operating system) and replaces their findings.
+func (s *Scanner) scanContainers(ctx context.Context, host store.Host) error {
+	imgs, err := s.o.Store.ContainerImagesForScan(ctx, host.ID)
+	if err != nil || len(imgs) == 0 {
+		return err
+	}
+	total := 0
+	for _, im := range imgs {
+		target := TargetFor(im.Info)
+		eco := ""
+		var list []store.DetectedFinding
+		if target.Supported() && im.Info.OSID != protocol.OSWindows && len(im.Packages) > 0 {
+			detected, _, _, err := s.match(ctx, target, im.Packages, nil)
+			if err != nil {
+				return err
+			}
+			eco = strings.Join(target.Ecosystems, "|")
+			for _, d := range detected {
+				list = append(list, d)
+			}
+		}
+		if err := s.o.Store.SaveContainerFindings(ctx, host.ID, im.ID, eco, list); err != nil {
+			return err
+		}
+		total += len(list)
+	}
+	s.o.Logger.Info(s.o.L.T("log.scan.containers_done"), slog.String("hostname", host.Hostname), slog.Int("images", len(imgs)), slog.Int("findings", total))
+	return nil
+}
+
+// match queries OSV for the packages (cached), stores vulnerability details
+// and advisories, and returns the findings keyed by (CVE, queried package),
+// with the number of package queries and OSV requests. CVEs in livepatch
+// are dropped for kernel packages.
+func (s *Scanner) match(ctx context.Context, target Target, pkgs []protocol.Package, livepatch []string) (map[[2]string]store.DetectedFinding, int, int, error) {
+	st := s.o.Store
 	// 1. OSV package queries (cached).
 	keySet := map[store.OSVQueryKey]bool{}
 	var keys []store.OSVQueryKey
@@ -247,7 +308,7 @@ func (s *Scanner) ScanHost(ctx context.Context, hostID int64) error {
 	}
 	cached, err := st.OSVQueries(ctx, keys)
 	if err != nil {
-		return err
+		return nil, 0, 0, err
 	}
 	refs := make(map[store.OSVQueryKey][]store.OSVRef, len(keys))
 	var stale []store.OSVQueryKey
@@ -262,7 +323,7 @@ func (s *Scanner) ScanHost(ctx context.Context, hostID int64) error {
 		osv, _ := s.sources()
 		res, err := osv.QueryBatch(ctx, stale)
 		if err != nil {
-			return err
+			return nil, 0, 0, err
 		}
 		fresh := make(map[store.OSVQueryKey][]store.OSVRef, len(stale))
 		for i, k := range stale {
@@ -270,7 +331,7 @@ func (s *Scanner) ScanHost(ctx context.Context, hostID int64) error {
 			fresh[k] = res[i]
 		}
 		if err := st.SaveOSVQueries(ctx, fresh); err != nil {
-			return err
+			return nil, 0, 0, err
 		}
 	}
 
@@ -283,7 +344,7 @@ func (s *Scanner) ScanHost(ctx context.Context, hostID int64) error {
 	}
 	records, err := s.loadRecords(ctx, want, 0)
 	if err != nil {
-		return err
+		return nil, 0, 0, err
 	}
 
 	// 3. Findings and per-CVE evidence.
@@ -323,9 +384,9 @@ func (s *Scanner) ScanHost(ctx context.Context, hostID int64) error {
 	}
 
 	// Canonical Livepatch fixed these CVEs in the running kernel.
-	if len(host.LivepatchCVEs) > 0 {
+	if len(livepatch) > 0 {
 		for key := range detected {
-			if isKernelPackage(key[1]) && slices.Contains(host.LivepatchCVEs, key[0]) {
+			if isKernelPackage(key[1]) && slices.Contains(livepatch, key[0]) {
 				delete(detected, key)
 			}
 		}
@@ -337,7 +398,7 @@ func (s *Scanner) ScanHost(ctx context.Context, hostID int64) error {
 	}
 	fetchedAt, err := st.VulnFetchedAt(ctx, cveIDs)
 	if err != nil {
-		return err
+		return nil, 0, 0, err
 	}
 	needCVE := map[string]string{}
 	for _, id := range cveIDs {
@@ -349,7 +410,7 @@ func (s *Scanner) ScanHost(ctx context.Context, hostID int64) error {
 	}
 	cveRecords, err := s.loadRecords(ctx, needCVE, s.o.VulnTTL)
 	if err != nil {
-		return err
+		return nil, 0, 0, err
 	}
 	for _, id := range cveIDs {
 		if t, ok := fetchedAt[id]; ok && time.Since(t) <= s.o.VulnTTL {
@@ -362,29 +423,16 @@ func (s *Scanner) ScanHost(ctx context.Context, hostID int64) error {
 		e := byCVE[id]
 		v := BuildVulnerability(id, cveRec, e.distro, e.hints)
 		if err := st.UpsertVulnerability(ctx, v); err != nil {
-			return err
+			return nil, 0, 0, err
 		}
 	}
 	for _, rec := range advisories {
 		if err := st.UpsertAdvisory(ctx, vuln.Advisory{ID: rec.ID, Title: rec.Summary, URL: rec.AdvisoryURL()}, "osv", rec.CVEIDs()); err != nil {
-			return err
+			return nil, 0, 0, err
 		}
 	}
 
-	// 5. Reconcile.
-	list := make([]store.DetectedFinding, 0, len(detected))
-	for _, d := range detected {
-		list = append(list, d)
-	}
-	created, err := st.ApplyFindings(ctx, hostID, list)
-	if err != nil {
-		return err
-	}
-	s.o.Logger.Info(s.o.L.T("log.scan.host_done"),
-		slog.String("hostname", host.Hostname), slog.Int("packages", len(pkgs)), slog.Int("queries", len(keys)),
-		slog.Int("osv_requests", len(stale)), slog.Int("findings", len(list)), slog.Int("new_findings", created),
-		slog.Duration("duration", time.Since(start).Round(time.Millisecond)))
-	return st.MarkScanned(ctx, hostID)
+	return detected, len(keys), len(stale), nil
 }
 
 // loadRecords returns parsed records for ids. A cached record is reused when

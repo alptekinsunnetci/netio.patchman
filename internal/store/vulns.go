@@ -390,7 +390,9 @@ func (s *Store) ApplyFindings(ctx context.Context, hostID int64, detected []Dete
 				}
 			}
 		}
-		return nil
+		// Risk-acceptance rules take new findings before anyone is notified.
+		_, err = applyRiskRules(ctx, tx, hostID)
+		return err
 	})
 	return created, err
 }
@@ -400,7 +402,7 @@ func (s *Store) SetFindingStatus(ctx context.Context, ids []int64, status, note 
 	return s.tx(ctx, func(tx *Tx) error {
 		for _, id := range ids {
 			where, args := andScope(ctx, ` WHERE id = ? AND status <> 'resolved'`, []any{id}, "host_id")
-			if _, err := tx.ExecContext(ctx, `UPDATE findings SET status = ?, status_note = ?, status_changed_by = ?, status_expires_at = 0`+where,
+			if _, err := tx.ExecContext(ctx, `UPDATE findings SET status = ?, status_note = ?, status_changed_by = ?, status_expires_at = 0, risk_rule_id = NULL`+where,
 				append([]any{status, truncate(note, 1000), nullID(userID)}, args...)...); err != nil {
 				return err
 			}
@@ -416,7 +418,7 @@ func (s *Store) SetCVEStatus(ctx context.Context, cveID, status, note string, us
 		expires = time.Time{}
 	}
 	where, args := andScope(ctx, ` WHERE cve_id = ? AND status <> 'resolved'`, []any{cveID}, "host_id")
-	res, err := s.db.ExecContext(ctx, `UPDATE findings SET status = ?, status_note = ?, status_changed_by = ?, status_expires_at = ?`+where,
+	res, err := s.db.ExecContext(ctx, `UPDATE findings SET status = ?, status_note = ?, status_changed_by = ?, status_expires_at = ?, risk_rule_id = NULL`+where,
 		append([]any{status, truncate(note, 1000), nullID(userID), ts(expires)}, args...)...)
 	if err != nil {
 		return 0, err

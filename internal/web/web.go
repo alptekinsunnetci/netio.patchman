@@ -41,6 +41,7 @@ import (
 	"netio.patchman/internal/selfupdate"
 	"netio.patchman/internal/settings"
 	"netio.patchman/internal/software"
+	"netio.patchman/internal/sso"
 	"netio.patchman/internal/store"
 	"netio.patchman/internal/timeutil"
 	"netio.patchman/internal/updatecheck"
@@ -110,6 +111,11 @@ type shared struct {
 	requireMFA atomic.Bool
 	// mfa holds pending second-step sign-ins.
 	mfa mfaChallenges
+	// passkeys holds WebAuthn challenges (sign-in step or session).
+	passkeys passkeyChallenges
+	// oidc talks to the identity provider; oidcFlows holds pending sign-ins.
+	oidc      *sso.Client
+	oidcFlows oidcFlows
 	// gen runs compliance report generations in the background.
 	gen *genState
 	// variants maps a locale to its Server; def is the server's default locale.
@@ -137,6 +143,7 @@ var navigation = []navItem{
 	{"software", "/software", "layers", "inventory"},
 	{"packages", "/packages", "package", "inventory"},
 	{"vulnerabilities", "/vulnerabilities", "shield", "security"},
+	{"risk_rules", "/risk-rules", "check", "security"},
 	{"jobs", "/jobs", "jobs", "updates"},
 	{"rollouts", "/rollouts", "rollout", "updates"},
 	{"schedules", "/schedules", "calendar", "updates"},
@@ -155,12 +162,14 @@ var pageNames = []string{
 	"packages", "package", "jobs", "job", "schedules", "schedule", "agents", "notifications", "users", "user", "profile", "settings", "system",
 	"groups", "group", "channels", "software", "softwareitem", "hostscore", "scoresettings", "healthchecks", "rollouts", "rolloutnew", "rollout", "standards", "standard", "channel",
 	"compliance", "compliancereports", "compliancereport", "complianceevidence", "complianceitem", "compliancehistory", "compliancepolicies",
+	"authsettings", "riskrules",
 }
 
 // New parses templates and returns the Server for the default language
 // (o.Localizer). With o.Bundle set, every other catalog gets its own variant.
 func New(o Options) (*Server, error) {
-	sh := &shared{limiter: auth.NewLimiter(8, 15*time.Minute), variants: map[string]*Server{}, def: o.Localizer.Locale(), gen: newGenState(o.ComplianceWait)}
+	sh := &shared{limiter: auth.NewLimiter(8, 15*time.Minute), variants: map[string]*Server{}, def: o.Localizer.Locale(), gen: newGenState(o.ComplianceWait),
+		oidc: sso.NewClient()}
 	locales := []i18n.Localizer{o.Localizer}
 	if o.Bundle != nil {
 		for _, loc := range o.Bundle.Locales() {
@@ -498,6 +507,8 @@ func (s *Server) mux() http.Handler {
 	mux.HandleFunc("GET /lang", s.langSwitch)
 	mux.HandleFunc("GET /login/mfa", s.loginMFAPage)
 	mux.HandleFunc("POST /login/mfa", s.loginMFASubmit)
+	mux.HandleFunc("GET /login/oidc", s.loginOIDC)
+	mux.HandleFunc("GET /login/oidc/callback", s.loginOIDCCallback)
 	mux.HandleFunc("POST /logout", s.logout)
 	mux.HandleFunc("GET /setup", s.setupPage)
 	mux.HandleFunc("POST /setup", s.setupSubmit)
@@ -511,6 +522,8 @@ func (s *Server) mux() http.Handler {
 	mux.Handle("GET /servers.csv", view(s.serversCSV))
 	mux.Handle("POST /servers/bulk-jobs", operate(s.serversBulkJob))
 	mux.Handle("GET /servers/{id}", view(s.server))
+	mux.Handle("GET /servers/{id}/sbom", view(s.serverSBOM))
+	mux.Handle("GET /servers/sbom.zip", view(s.serversSBOM))
 	mux.Handle("GET /servers/{id}/score", view(s.hostScore))
 	mux.Handle("POST /servers/{id}/jobs", operate(s.serverCreateJob))
 	mux.Handle("POST /servers/{id}/preview", operate(s.serverPreview))
@@ -587,6 +600,7 @@ func (s *Server) mux() http.Handler {
 	mux.Handle("GET /schedules/{id}", view(s.scheduleDetail))
 	mux.Handle("POST /schedules/{id}", admin(s.scheduleUpdate))
 	mux.Handle("POST /schedules/{id}/delete", admin(s.scheduleDelete))
+	mux.Handle("POST /schedules/{id}/approve", operate(s.scheduleApprove))
 	mux.Handle("POST /schedules/{id}/run", admin(s.scheduleRunNow))
 
 	mux.Handle("GET /agents", view(s.agents))
@@ -611,7 +625,10 @@ func (s *Server) mux() http.Handler {
 	mux.Handle("POST /profile/mfa/enable", view(s.profileMFAEnable))
 	mux.Handle("POST /profile/mfa/disable", view(s.profileMFADisable))
 	mux.Handle("POST /profile/mfa/recovery", view(s.profileMFARecovery))
+	mux.Handle("POST /profile/passkeys", view(s.profilePasskeyAdd))
+	mux.Handle("POST /profile/passkeys/remove", view(s.profilePasskeyRemove))
 	mux.Handle("POST /users/{id}/reset-mfa", admin(s.userResetMFA))
+	mux.Handle("POST /users/{id}/source", admin(s.userSource))
 
 	mux.Handle("GET /settings", admin(s.settings))
 	mux.Handle("POST /settings", admin(s.settingsSave))
@@ -633,6 +650,13 @@ func (s *Server) mux() http.Handler {
 	mux.Handle("GET /settings/health/{id}", admin(s.healthCheckEdit))
 	mux.Handle("POST /settings/health/{id}", admin(s.healthCheckUpdate))
 	mux.Handle("POST /settings/health/{id}/delete", admin(s.healthCheckDelete))
+	mux.Handle("GET /risk-rules", view(s.riskRules))
+	mux.Handle("POST /risk-rules", operate(s.riskRuleCreate))
+	mux.Handle("POST /risk-rules/{id}/toggle", operate(s.riskRuleToggle))
+	mux.Handle("POST /risk-rules/{id}/delete", operate(s.riskRuleDelete))
+	mux.Handle("GET /settings/auth", admin(s.authSettings))
+	mux.Handle("POST /settings/auth", admin(s.authSettingsSave))
+	mux.Handle("POST /settings/auth/ldap-test", admin(s.authLDAPTest))
 	mux.Handle("GET /settings/score", admin(s.scoreSettings))
 	mux.Handle("POST /settings/score", admin(s.scoreSettingsSave))
 	mux.Handle("GET /settings/channels", admin(s.channels))
@@ -652,6 +676,8 @@ func (s *Server) mux() http.Handler {
 	mux.Handle("GET /api/v1/hosts/{id}/findings", s.apiAuth(false, s.apiHostFindings))
 	mux.Handle("GET /api/v1/hosts/{id}/updates", s.apiAuth(false, s.apiHostUpdates))
 	mux.Handle("GET /api/v1/hosts/{id}/software", s.apiAuth(false, s.apiHostSoftware))
+	mux.Handle("GET /api/v1/hosts/{id}/sbom", s.apiAuth(false, s.apiHostSBOM))
+	mux.Handle("GET /api/v1/hosts/{id}/containers", s.apiAuth(false, s.apiHostContainers))
 	mux.Handle("GET /api/v1/software", s.apiAuth(false, s.apiSoftwareList))
 	mux.Handle("GET /api/v1/eol", s.apiAuth(false, s.apiEOL))
 	mux.Handle("GET /api/v1/hosts/{id}/score", s.apiAuth(false, s.apiHostScore))

@@ -234,6 +234,91 @@
     box.parentNode.removeChild(box);
   });
 
+  // Passkeys (WebAuthn). The server renders the request options into a
+  // data attribute; the browser's answer goes into hidden pk_* fields and the
+  // form is posted as usual (CSRF token included). Without JS or support the
+  // buttons stay hidden and a note says why.
+  function b64uDecode(s) {
+    s = s.replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    var bin = atob(s), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out.buffer;
+  }
+  function b64uEncode(buf) {
+    var b = new Uint8Array(buf), s = "";
+    for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function setField(form, name, value) {
+    var f = form.querySelector('input[name="' + name + '"]');
+    if (f) f.value = value;
+  }
+  function passkeyRequest(btn) {
+    var o;
+    if (btn.hasAttribute("data-passkey-create")) {
+      o = JSON.parse(btn.getAttribute("data-passkey-create"));
+      return navigator.credentials.create({ publicKey: {
+        challenge: b64uDecode(o.challenge),
+        rp: o.rp,
+        user: { id: b64uDecode(o.user.id), name: o.user.name, displayName: o.user.displayName },
+        pubKeyCredParams: o.algs.map(function (a) { return { type: "public-key", alg: a }; }),
+        excludeCredentials: o.exclude.map(function (id) { return { type: "public-key", id: b64uDecode(id) }; }),
+        authenticatorSelection: { residentKey: "discouraged", userVerification: "preferred" },
+        attestation: "none",
+        timeout: 120000
+      } }).then(function (c) {
+        return { pk_client: b64uEncode(c.response.clientDataJSON), pk_attest: b64uEncode(c.response.attestationObject) };
+      });
+    }
+    o = JSON.parse(btn.getAttribute("data-passkey-get"));
+    return navigator.credentials.get({ publicKey: {
+      challenge: b64uDecode(o.challenge),
+      rpId: o.rpId,
+      allowCredentials: o.allow.map(function (id) { return { type: "public-key", id: b64uDecode(id) }; }),
+      userVerification: "preferred",
+      timeout: 120000
+    } }).then(function (c) {
+      return { pk_id: b64uEncode(c.rawId), pk_client: b64uEncode(c.response.clientDataJSON),
+        pk_auth: b64uEncode(c.response.authenticatorData), pk_sig: b64uEncode(c.response.signature) };
+    });
+  }
+  function initPasskeys() {
+    var supported = !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext);
+    var btns = document.querySelectorAll("[data-passkey-create],[data-passkey-get]");
+    for (var i = 0; i < btns.length; i++) {
+      (function (btn) {
+        var form = btn.closest("form");
+        if (!form) return;
+        if (!supported) {
+          var note = form.querySelector("[data-passkey-unsupported]");
+          if (note) note.hidden = false;
+          return;
+        }
+        btn.hidden = false;
+        btn.addEventListener("click", function () {
+          var auto = btn.hasAttribute("data-passkey-submit");
+          if (auto && btn.hasAttribute("data-passkey-create") && !form.reportValidity()) return;
+          var err = form.querySelector("[data-passkey-error]");
+          if (err) err.hidden = true;
+          btn.disabled = true;
+          passkeyRequest(btn).then(function (fields) {
+            for (var k in fields) setField(form, k, fields[k]);
+            if (auto) {
+              form.submit();
+              return;
+            }
+            var status = form.querySelector("[data-passkey-status]");
+            if (status) status.hidden = false;
+          }).catch(function () {
+            btn.disabled = false;
+            if (err) err.hidden = false;
+          });
+        });
+      })(btns[i]);
+    }
+  }
+
   // Print button (reports); printing works from the browser menu without JS.
   document.addEventListener("click", function (e) {
     if (e.target.closest && e.target.closest("[data-print]")) window.print();
@@ -245,6 +330,7 @@
     syncShowWhen();
     initInstallCmd();
     initSelfUpdate();
+    initPasskeys();
   }
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init);

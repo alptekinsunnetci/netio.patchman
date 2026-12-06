@@ -29,7 +29,7 @@
       <td>{{scheduleTarget .}}</td>
       <td>{{if .Enabled}}{{datetime .NextRunAt}}{{else}}<span class="muted">{{t "common.empty"}}</span>{{end}}</td>
       <td>{{if .LastRunAt.IsZero}}<span class="muted">{{t "time.never"}}</span>{{else}}{{datetime .LastRunAt}}<div class="cell-sub">{{t "schedule.last_run_value" "count" .LastQueued "skipped" .LastSkipped}}</div>{{end}}</td>
-      <td>{{if .Enabled}}<span class="pill pill--online">{{t "common.enabled"}}</span>{{else}}<span class="pill">{{t "common.disabled"}}</span>{{end}}</td>
+      <td>{{if not .Enabled}}<span class="pill">{{t "common.disabled"}}</span>{{else if .AwaitingApproval}}<span class="pill pill--warning">{{t "schedule.awaiting"}}</span>{{else}}<span class="pill pill--online">{{t "common.enabled"}}</span>{{if .RequireApproval}}<div class="cell-sub">{{if .Approved}}{{t "schedule.approved"}}{{else}}{{t "schedule.needs_approval"}}{{end}}</div>{{end}}{{end}}</td>
     </tr>
     {{end}}
     </tbody>

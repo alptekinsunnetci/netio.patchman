@@ -94,6 +94,9 @@ const (
 	// once it trusts update keys (HostInfo.UpdateKeys) and pins
 	// CheckinResponse.UpdateKeys when it has none.
 	CapSignedUpdate = "signed_update"
+	// CapContainers: Report.Containers and Report.ContainerImages list the
+	// running Docker/Podman containers and their images' packages (Linux).
+	CapContainers = "containers"
 )
 
 // PreviewSupported reports whether the agent can simulate a package job
@@ -394,6 +397,133 @@ type Report struct {
 	// manager (hosting panels, IIS, SQL Server on Windows). Older agents
 	// send none.
 	Products []Product `json:"products,omitempty"`
+	// Containers are the running containers and ContainerImages their
+	// images with the packages inside (CapContainers). Both empty means no
+	// running containers; agents without the capability send neither.
+	Containers      []Container      `json:"containers,omitempty"`
+	ContainerImages []ContainerImage `json:"container_images,omitempty"`
+}
+
+// Container is a running container.
+type Container struct {
+	ID      string `json:"id"`       // full container id
+	Name    string `json:"name"`     // without the leading slash
+	Image   string `json:"image"`    // reference it was started from ("nginx:1.27")
+	ImageID string `json:"image_id"` // "sha256:..."
+	Runtime string `json:"runtime"`  // docker, podman
+}
+
+// ContainerImage is an image of a running container with its operating
+// system (os-release of the image) and packages. Error is set when the
+// image could not be read (no package database, no file system access).
+type ContainerImage struct {
+	ID             string    `json:"id"`
+	OSID           string    `json:"os_id,omitempty"`
+	OSVersionID    string    `json:"os_version_id,omitempty"`
+	OSVersion      string    `json:"os_version,omitempty"`
+	OSName         string    `json:"os_name,omitempty"`
+	Upstream       string    `json:"upstream,omitempty"`
+	PackageManager string    `json:"package_manager,omitempty"` // dpkg, rpm, apk
+	Packages       []Package `json:"packages,omitempty"`
+	Error          string    `json:"error,omitempty"`
+}
+
+// Limits for container reports.
+const (
+	MaxContainers           = 200
+	MaxContainerImages      = 100
+	MaxContainerPackages    = 10000
+	containerErrorMaxLength = 200
+)
+
+var (
+	containerIDRE    = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
+	imageIDRE        = regexp.MustCompile(`^(sha256:)?[a-f0-9]{12,64}$`)
+	containerNameRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	imageRefRE       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,254}$`)
+	containerRuntime = map[string]bool{"docker": true, "podman": true}
+)
+
+// CleanContainers validates a container report: invalid containers and
+// images are dropped, limits applied, packages of images without a running
+// container removed, and text fields capped.
+func CleanContainers(cs []Container, imgs []ContainerImage) ([]Container, []ContainerImage) {
+	var out []Container
+	used := map[string]bool{}
+	seen := map[string]bool{}
+	for _, c := range cs {
+		if len(out) >= MaxContainers || !containerIDRE.MatchString(c.ID) || seen[c.ID] || !imageIDRE.MatchString(c.ImageID) || !containerRuntime[c.Runtime] {
+			continue
+		}
+		if !containerNameRE.MatchString(c.Name) {
+			c.Name = c.ID[:12]
+		}
+		if !imageRefRE.MatchString(c.Image) {
+			c.Image = ""
+		}
+		seen[c.ID] = true
+		used[c.ImageID] = true
+		out = append(out, c)
+	}
+	var images []ContainerImage
+	seenImg := map[string]bool{}
+	for _, im := range imgs {
+		if len(images) >= MaxContainerImages || !used[im.ID] || seenImg[im.ID] {
+			continue
+		}
+		seenImg[im.ID] = true
+		im.OSID = cleanToken(im.OSID, 64)
+		im.OSVersionID = cleanToken(im.OSVersionID, 64)
+		im.Upstream = cleanToken(im.Upstream, 64)
+		im.OSVersion = cleanText(im.OSVersion, 128)
+		im.OSName = cleanText(im.OSName, 128)
+		switch im.PackageManager {
+		case "dpkg", "rpm", "apk", "":
+		default:
+			im.PackageManager = ""
+		}
+		if len(im.Packages) > MaxContainerPackages {
+			im.Packages = im.Packages[:MaxContainerPackages]
+		}
+		pkgs := im.Packages[:0]
+		for _, p := range im.Packages {
+			if p.Name != "" && len(p.Name) <= 200 && len(p.Version) <= 200 && len(p.Arch) <= 32 && len(p.SourceName) <= 200 && len(p.SourceVersion) <= 200 {
+				pkgs = append(pkgs, p)
+			}
+		}
+		im.Packages = pkgs
+		im.Error = cleanText(im.Error, containerErrorMaxLength)
+		images = append(images, im)
+	}
+	return out, images
+}
+
+var tokenRE = regexp.MustCompile(`^[A-Za-z0-9._:+~-]+$`)
+
+func cleanToken(s string, max int) string {
+	if len(s) > max || !tokenRE.MatchString(s) {
+		return ""
+	}
+	return s
+}
+
+func cleanText(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
+	}
+	if len(s) > max {
+		s = s[:max]
+		for !utf8.ValidString(s) {
+			s = s[:len(s)-1]
+		}
+	}
+	return s
 }
 
 // Product is a probed software install: a catalog id (software.Probed)

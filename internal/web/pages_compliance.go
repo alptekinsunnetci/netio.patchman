@@ -1074,7 +1074,7 @@ func (s *Server) compliancePoliciesSave(w http.ResponseWriter, r *http.Request) 
 		key    string
 		lo, hi int
 	}{
-		{settings.KeyComplianceCoverageMin, 0, 100}, {settings.KeyCompliancePatchFailMax, 0, 100}, {settings.KeyComplianceCurrencyMin, 0, 100},
+		{settings.KeyComplianceCoverageMin, 0, 100}, {settings.KeyComplianceClientCoverageMin, 0, 100}, {settings.KeyCompliancePatchFailMax, 0, 100}, {settings.KeyComplianceCurrencyMin, 0, 100},
 		{settings.KeyComplianceSLAMin, 0, 100}, {settings.KeyComplianceRebootMaxDays, 1, 365}, {settings.KeyComplianceEvidenceDays, settings.MinEvidenceDays, 3650},
 	} {
 		n, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue(strings.ReplaceAll(f.key, ".", "_"))))
@@ -1089,7 +1089,7 @@ func (s *Server) compliancePoliciesSave(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var details []string
-	for _, k := range []string{settings.KeyComplianceProfiles, settings.KeyComplianceCoverageMin, settings.KeyCompliancePatchFailMax,
+	for _, k := range []string{settings.KeyComplianceProfiles, settings.KeyComplianceCoverageMin, settings.KeyComplianceClientCoverageMin, settings.KeyCompliancePatchFailMax,
 		settings.KeyComplianceCurrencyMin, settings.KeyComplianceSLAMin, settings.KeyComplianceRebootMaxDays, settings.KeyComplianceEvidenceDays} {
 		details = append(details, k+"="+kv[k])
 	}

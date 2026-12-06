@@ -1,6 +1,6 @@
 # netio.patchman Kullanım Kılavuzu
 
-🇹🇷 **Türkçe** · 🇬🇧 [English](usage.md) · ⏱️ Okuma süresi: yaklaşık 40 dakika
+🇹🇷 **Türkçe** · 🇬🇧 [English](usage.md) · 🇩🇪 [Deutsch](usage.de.md) · 🇷🇺 [Русский](usage.ru.md) · ⏱️ Okuma süresi: yaklaşık 45 dakika
 
 Bu belge, yönetim panelinin günlük kullanımını anlatır.
 
@@ -48,6 +48,7 @@ Her sunucu için işletim sistemi, son bağlantı zamanı, açık güvenlik aç�
 - **Bekleyen Güncellemeler:** Güncellenebilir paketler. Arama kutusu paket adına, Windows'ta KB numarasına, başlığa veya CVE'ye göre süzer. Paketleri seçip **Seçili paketleri güncelle** ile yalnızca bunları kurabilirsiniz.
 - **Kurulu Paketler:** Tüm paketler ve sürümleri. Paket adının yanındaki yıldız paketi takip listenize ekler.
 - **Takip Edilenler:** Takip ettiğiniz paketlerden bu sunucuda kurulu olanlar. Her paket için kurulu sürüm, varsa yeni sürüm ve açık güvenlik açıkları görünür. Paket eklemek için adını yazıp **Takip et**'e basın. Güncellemesi olan paketleri seçip burada da güncelleyebilirsiniz.
+- **Konteynerler:** Çalışan Docker ve Podman konteynerleri imaja göre, her imajda bulunan güvenlik açıklarıyla (bkz. [Konteynerler](#konteynerler)).
 - **İşlem Geçmişi:** Bu sunucuda çalıştırılan işler.
 - **Sistem Bilgisi:** Donanım, ajan bilgileri ve notlar.
 
@@ -107,6 +108,25 @@ Ajan KernelCare (`kcarectl`) veya Canonical Livepatch (`canonical-livepatch`) ku
 - **Canonical Livepatch (Ubuntu):** Livepatch'in kapattığı CVE'ler çekirdek paketleri için açık sayılmaz. Yeni çekirdek paketinin etkinleşmesi için yeniden başlatma uyarısı kalır.
 - Debian/Ubuntu'da KernelCare sürümü paket sürümüne çevrilemediği için çekirdek bulguları paket sürümüne göre gösterilir.
 
+### Konteynerler
+
+Docker veya Podman çalıştıran Linux sunucularda ajan (1.2.0 ve sonrası) çalışan konteynerleri listeler ve her imajın işletim sistemini (`os-release`) ve paket veritabanını okur: dpkg (distroless `status.d` dahil), apk ve rpm. İmaj paketleri, sunucunun kendi paketleri gibi OSV ile eşleştirilir; eşleştirmede imajın kendi dağıtımı kullanılır (Ubuntu sunucudaki Debian 12 imajı Debian 12 olarak taranır).
+
+- **Konteynerler** sekmesi konteynerleri imaja göre gruplar: konteyner adları, imaj adı, çalışma ortamı (docker/podman), imajın işletim sistemi, paket sayısı ve önem derecesi, CVSS, kurulu ve düzeltilmiş sürümüyle güvenlik açıkları.
+- Konteyner bulguları sunucu bulgularından ayrı tutulur: güvenlik puanına, SLA'lara, bildirimlere ve uyum raporlarına girmez, durum akışı yoktur. Düzeltmesi imajı yeniden oluşturarak yapılır; netio.patchman konteynerlere dokunmaz.
+- Ajan konteynerlerin içinde komut çalıştırmaz. Dosyaları konteynerin kök dosya sistemi üzerinden okur (`/proc/<pid>/root`, yoksa overlay dizini) ve konteynerden dışarı çıkan sembolik bağlantıları reddeder. rpm veritabanı sunucudaki `rpm --root` ile okunur; `rpm` kurulu olmayan sunucularda RPM tabanlı imajlar “Okunamadı” olarak görünür.
+- Paket veritabanı olmayan (`scratch`, statik ikili dosyalar) ya da desteklenmeyen dağıtımdaki imajlar yalnızca envanter olarak listelenir.
+- Bir sunucuda kapatmak için `agent.env` dosyasına `PATCHMAN_CONTAINERS=false` yazın. API'de tamamı `GET /api/v1/hosts/{id}/containers` ile alınır.
+
+### Yazılım malzeme listesi (SBOM)
+
+**Kurulu Paketler** sekmesindeki **SBOM (CycloneDX)** ve **SBOM (SPDX)** düğmeleri sunucunun paket envanterini yazılım malzeme listesi olarak indirir:
+
+- **CycloneDX 1.6 JSON** her paketi paket adresiyle (purl: `pkg:deb/debian/libssl3@3.0.11-1~deb12u2?arch=amd64&distro=debian-12`) ve sunucunun güvenlik açıklarını (çözülenler hariç) önem derecesi, puan ve inceleme durumuyla listeler: açık = `in_triage`, işlemde = `exploitable` / `update`, risk kabul edildi = `exploitable` / `will_not_fix`, hatalı tespit = `false_positive`; not, ayrıntı olarak eklenir.
+- **SPDX 2.3 JSON** paketleri purl ve ilişkileriyle (işletim sistemi CONTAINS paket) listeler; güvenlik açığı içermez.
+
+**Sunucu Envanteri** sayfasındaki aynı düğmeler listedeki her sunucu için (geçerli filtreyle) bir dosyayı tek ZIP arşivinde indirir. Paket adları ve sürümleri paket yöneticisinin bildirdiği gibi yazılır. Windows programlarının purl türü yoktur; ad ve sürümle listelenir. Dışa aktarımlar denetim kayıtlarına yazılır; API'de `GET /api/v1/hosts/{id}/sbom?format=cyclonedx|spdx` vardır.
+
 ## Sunucu Grupları
 
 Sunucuları “Üretim”, “Test”, “Veritabanı” gibi gruplara ayırabilirsiniz. Bir sunucu birden fazla gruba üye olabilir.
@@ -159,6 +179,21 @@ Ubuntu'da çekirdek açıkları `linux` kaynak paketi altında gösterilir ve sa
 Risk Kabul Edildi ve Hatalı Tespit durumundaki bulgular sayımlara ve bildirimlere dahil edilmez. Çözülen bir açık yeniden tespit edilirse otomatik olarak tekrar açılır.
 
 **Risk kabulü süreli verilir.** Durumu “Risk Kabul Edildi” yaparken **Risk kabulü süresi** seçilir: 30, 90, 180 veya 365 gün. Yönetici **Sistem Ayarları → Güvenlik → En uzun risk kabulü süresi** ile üst sınırı belirler (varsayılan 365 gün; 0 süresiz kabule izin verir). Süre, seçilen günün sonunda (gece 23:59) dolar. O anda bulgular yeniden **Açık** olur, bildirim merkezine her CVE için bir uyarı düşer, e-posta bildirimleri açıksa özet e-posta gider ve denetim kayıtlarına yazılır. Bulgu listelerinde ve raporda kabulün bitiş tarihi ile kabul eden kullanıcı görünür.
+
+### Risk kabul kuralları
+
+**Risk kabul kuralları** sayfası (operatör ve yöneticiler; grupla sınırlı kullanıcılara gösterilmez), bir kurala uyan tüm açık bulguları toplu olarak “Risk Kabul Edildi” ya da “Hatalı Tespit” yapar; tekrar eden kararlar bulgu bulgu verilmez. Bir kuralın alanları:
+
+| Alan | Açıklama |
+|---|---|
+| CVE, Paket | `*` ve `?` içeren desenler, büyük/küçük harf fark etmez (ör. `CVE-2024-*`, `linux-image-*`). En az biri gerekir; her bulguyla eşleşecek kural kabul edilmez |
+| Sunucu grubu | Yalnızca bu grubun sunucuları (boş: tüm sunucular) |
+| En yüksek önem | Yalnızca bu önem derecesine kadar olan bulgular; derecesi olmayan bulgular yalnızca “her önem derecesi” kurallarına uyar |
+| Durum | Risk Kabul Edildi veya Hatalı Tespit |
+| Risk kabulü süresi | Kuralın süresi (tek bulgudaki gibi); bitince kural yeni bulgu almaz ve kabul ettiği riskler yeniden açılır |
+| Gerekçe | Zorunlu; bulgularda elle girilen not gibi görünür |
+
+Aktif istismar edilen açıklar (CISA KEV), **Aktif istismar edilen (CISA KEV) açıkları da kapsa** işaretlenmedikçe kapsam dışıdır. Kural yalnızca **kimsenin elle değiştirmediği açık bulguları** alır; sonradan elle yapılan değişiklik bulguyu kuraldan çıkarır. Taramalardan gelen yeni bulgular bildirimler gönderilmeden önce işaretlenir; kural bunları da susturur. **Duraklat** yeni bulgu almayı durdurur, işaretlenenleri bırakır; **Sil** kuralın tuttuğu bulguları yeniden açar. Kural oluşturma, duraklatma ve silme denetim kayıtlarına yazılır.
 
 ### Düzeltme süreleri (SLA) ve EPSS
 
@@ -264,7 +299,7 @@ Her kontrolün **otomatik sonucu** yalnızca birincil ölçümlerden hesaplanır
 
 ### Uyum Politikaları
 
-- **Çerçeveler ve eşikler**: rapor oluştururken sunulacak çerçeveler; erişim ve izleme kapsamı, güncelleme hatası oranı, güncel sunucu oranı, SLA içinde giderme oranı, en uzun yeniden başlatma bekleme süresi ve kanıt saklama süresi. Eşikler yeni oluşturulan sürümlerde kullanılır.
+- **Çerçeveler ve eşikler**: rapor oluştururken sunulacak çerçeveler; ajan erişimi (sık kapatılan Windows 10/11 istemcileri için ayrı ve daha düşük eşik, varsayılan %70) ve izleme kapsamı, güncelleme hatası oranı, güncel sunucu oranı, SLA içinde giderme oranı, en uzun yeniden başlatma bekleme süresi ve kanıt saklama süresi. Eşikler yeni oluşturulan sürümlerde kullanılır.
 - SLA süreleri, risk kabul süresi, MFA zorunluluğu, önizleme onayı, yedekleme ve izleme ayarları kendi sayfalarında tek bir yerde tutulur; burada gösterilir ve bağlantı verilir.
 - **Kontrol uygulanabilirliği**: kuruluşa uygulanmayan bir kontrol gerekçesiyle kapsam dışı bırakılır; gerekçe raporda kontrolün yanında görünür.
 - **Sunucu standartları** da bu bölümdedir (bkz. sonraki başlık).
@@ -389,6 +424,8 @@ Nasıl çalışır:
 - Her çalışma için bildirim merkezine tek bir özet bildirimi düşer. Başarılı işler ayrıca bildirim üretmez; başarısız işler her zamanki gibi bildirilir ve e-postayla gönderilir.
 - **Şimdi çalıştır** düğmesi kuralı hemen çalıştırır (bakım penceresi o andan başlar); normal zamanlama değişmez.
 - Bir zamanlama silinirse henüz ajana iletilmemiş işleri iptal edilir; tamamlanmış işlerin geçmişi korunur.
+
+**Onay:** **Her bakım penceresi için onay iste** işaretliyse pencere kendiliğinden başlamaz. Operatör veya yönetici, zamanlamanın sayfasındaki **Pencereyi onayla** düğmesiyle sonraki pencereyi önceden ya da pencere açıkken onaylar; işler hemen oluşturulur ve pencerenin sonunda süresi dolar. Onaysız başlayan pencere için bir kez “onay bekliyor” bildirimi oluşur; onaylanmadan biten pencere atlanır ve bildirilir, sonraki pencere yeniden onay bekler. Zamanlama düzenlenince verilmiş onay geri alınır (onaylayan eski tanımı görmüştü). Onaylar, onaylayanla birlikte denetim kayıtlarına yazılır; zamanlama listesinde “Onay bekliyor” etiketi görünür.
 
 Zamanlanmış güncellemeler, **Güncellemeden sonra gerekiyorsa sunucuyu bakım penceresi içinde yeniden başlat** seçeneği işaretlenmedikçe sunucuları yeniden başlatmaz. Seçenek işaretliyse güncelleme işi başarıyla (veya kısmen) bittikten sonra sunucu yeniden başlatma gerektirdiğini bildirirse ve bakım penceresi hâlâ açıksa 1 dakika sonra yeniden başlatılır; her güncelleme işi için en fazla bir kez. Seçenek kapalıyken çekirdek güncellemelerinden sonra yeniden başlatmayı sunucu ayrıntısındaki **Yeniden başlat** düğmesiyle ya da kendi yönteminizle planlayın; gereken sunucular “Yeniden başlatma gerekli” etiketiyle gösterilir. Bir sunucuyu kapsayan zamanlamalar, sunucu ayrıntısındaki **Sistem Bilgisi** sekmesinde listelenir.
 
@@ -581,6 +618,33 @@ Arayüz Türkçe, İngilizce, Almanca ve Rusça kullanılabilir. Giriş ekranın
 
 **Uyum ve Denetim → Denetim Geçmişi → Denetim kayıtları** sekmesinde (yöneticiler) girişler, başarısız giriş denemeleri, kullanıcı ve ayar değişiklikleri, başlatılan işler, kayıt anahtarı işlemleri ve sunucu kaldırma işlemleri kullanıcı ve IP adresiyle birlikte listelenir. Grup değişiklikleri, iki adımlı doğrulamanın açılıp kapatılması, hatalı doğrulama kodları ve süresi dolan risk kabulleri de kaydedilir.
 
+## Tek oturum açma (OIDC) ve LDAP/Active Directory
+
+Yöneticiler merkezi girişi **Sistem Ayarları → Oturum açma** sayfasında kurar. Yerel hesaplar yanında çalışmaya devam eder.
+
+**OpenID Connect** (Keycloak, Microsoft Entra ID, Okta, Authentik, Google Workspace vb.): Sağlayıcıda gizli (confidential) bir istemci oluşturun, sayfada gösterilen **Yönlendirme adresi (redirect URI)** değerini ekleyin (sunucunun temel adresinden oluşur: `https://<panel>/login/oidc/callback`), ardından **Yayıncı (issuer) adresi** (HTTPS), **İstemci kimliği (client ID)** ve **İstemci gizli anahtarı** alanlarını doldurup OIDC ile girişi açın. Giriş sayfasında **... ile giriş yap** düğmesi belirir. netio.patchman PKCE'li yetkilendirme kodu akışını kullanır; ID token imzasını (sağlayıcının JWKS'indeki RS256/PS256/ES256 anahtarları), yayıncıyı, hedef kitleyi, süreyi ve nonce değerini doğrular, sağlayıcının doğrulanmamış dediği e-posta adreslerini reddeder. Gruplar **Grup bilgisi (claim)** alanındaki değerden okunur (varsayılan `groups`; ID token'da yoksa userinfo yanıtı kullanılır).
+
+**LDAP / Active Directory:** Kullanıcılar normal giriş formuna dizin kullanıcı adını (veya e-postasını) ve dizin parolasını yazar. **Sunucu adresi** (`ldaps://dc.your-domain:636` ya da **StartTLS** ile `ldap://...:389`), **Arama kökü (base DN)**, **Hizmet hesabı (bind DN)** (boşsa anonim arama), **Kullanıcı filtresi** (varsayılan `(&(objectClass=person)(|(sAMAccountName={username})(uid={username})(mail={username})(userPrincipalName={username})))`) ve iç sertifika otoritesi için kök sertifika girilir. **Bağlantıyı dene** hizmet hesabını ve arama kökünü kaydetmeden sınar. Parolalar başka bir sunucuya hiçbir zaman şifresiz gönderilmez (düz `ldap://` yalnızca localhost'a). Gruplar **Grup özniteliği** alanından okunur (varsayılan `memberOf`).
+
+**Grup eşlemeleri**, satır başına bir `grup = değer`; grup tam değeriyle (DN, yol) ya da ilk `CN`/son yol parçasıyla, büyük/küçük harf ayrımı olmadan eşleşir:
+
+```text
+# Grup → rol (admin, operator, viewer); eşleşen en yüksek rol geçerlidir
+patch-admins = admin
+cn=linux-ops,ou=groups,dc=your-domain,dc=test = operator
+
+# Grup → sunucu grupları (virgülle ayrılmış sunucu grubu adları)
+web-ekibi = Web, Test
+```
+
+- Rol eşlemesi doluysa rolü her girişte o belirler; eşleşen grubu olmayan kullanıcılar **Eşleşmeyen yeni kullanıcılar** seçeneğindeki rolü alır (izleyici, operatör ya da “Giremez”). “Giremez” seçiliyken yalnızca Kullanıcı Yönetimi'nde hazırlanan hesaplar girebilir.
+- Sunucu grubu eşlemesi doluysa eşleşen operatör ve izleyiciler yalnızca o grupların sunucularını görür (bkz. [Grup bazlı erişim](#grup-bazlı-erişim)); eşleşmeyenler sınırlanmaz. Yöneticiler hiçbir zaman sınırlanmaz ve son yönetici bir eşleme yüzünden rolünü kaybetmez.
+- **Hazırlanan hesaplar:** **Kullanıcı Yönetimi → Yeni kullanıcı**'da giriş kaynağını OIDC veya LDAP seçin (parola gerekmez). Hesap ilk girişte e-posta adresiyle bağlanır. Aynı e-postalı yerel hesap hiçbir zaman devralınmaz; önce kullanıcı sayfasından **Giriş kaynağı** değiştirilmelidir (kullanıcının oturumları kapanır).
+- OIDC hesapları sağlayıcının çok adımlı girişini kullanır ve panelin ikinci adımı sorulmaz; LDAP hesapları yerel hesaplar gibi panelin iki adımlı doğrulamasını kullanabilir. Sağlayıcı ve dizin hesapları parolalarını panelde değil, sağlayıcıda değiştirir.
+- **Acil erişim:** Sağlayıcı veya dizin erişilemezse yerel bir yönetici hesabı her zaman çalışır. `netio-patchman-server reset-password -email <adres>` herhangi bir hesabı yeni parolayla yerel hesaba çevirir.
+
+İstemci gizli anahtarı ve hizmet hesabı parolası SMTP parolası gibi saklanır ve bir daha gösterilmez; kayıtlı değeri korumak için alanı boş bırakın.
+
 ## İki adımlı doğrulama
 
 Her kullanıcı **Profilim** sayfasından iki adımlı doğrulamayı açabilir:
@@ -594,5 +658,7 @@ Açıldığında **10 yedek kod** bir kez gösterilir. Her biri, telefona erişi
 Girişte parola doğrulandıktan sonra kod istenir. Kod 30 saniyede bir değişir; telefon saatinin ±30 saniyelik kaymasına izin verilir. Kullanılan bir kod ikinci kez kabul edilmez. Beş hatalı koddan sonra giriş baştan alınmalıdır.
 
 **Zorunlu kılma:** Yönetici **Sistem Ayarları → Güvenlik → Tüm kullanıcılar için iki adımlı doğrulamayı zorunlu kıl** seçeneğini açabilir. Doğrulayıcı tanımlamamış kullanıcılar, tanımlayana kadar yalnızca Profilim sayfasını açabilir. Zorunluyken kullanıcılar doğrulamayı kapatamaz.
+
+**Geçiş anahtarları (passkey):** Kullanıcılar ikinci adımı doğrulayıcı uygulama yerine (ya da yanında) bir geçiş anahtarıyla onaylayabilir: telefon, güvenlik anahtarı (FIDO2) ya da bilgisayarın parmak izi veya yüz tanıma kilidi. **Profilim → Geçiş anahtarları (passkey)** bölümünde anahtara bir ad verin, parolanızı girin ve **Geçiş anahtarı ekle**'ye basın; en fazla 10 anahtar eklenebilir. Geçiş anahtarı tek ikinci adım olabilir: ilk anahtar iki adımlı doğrulamayı açar ve 10 kurtarma kodunu gösterir. Girişte **Geçiş anahtarıyla devam et** ikinci adımı onaylar; kurtarma kodları çalışmaya devam eder. Geçiş anahtarları için panel bir alan adıyla HTTPS üzerinden (veya `localhost`'ta) açılmalıdır; panel, sunucunun temel adresini güvenen taraf (relying party) olarak kullanır. Burada geçiş anahtarı parolanın yerine geçmez, ikinci adımdır. Dizin (LDAP) hesapları dizin parolalarıyla onaylar. OIDC sağlayıcısıyla giren hesaplar sağlayıcının kendi çok adımlı girişini kullanır ve panelin ikinci adımı (zorunlu olsa da) sorulmaz.
 
 **Telefon kaybolursa:** Yönetici **Kullanıcı Yönetimi → kullanıcı → İki adımlı doğrulamayı sıfırla** ile kullanıcının doğrulayıcısını kaldırır; kullanıcının açık oturumları kapanır. Yöneticinin kendisi erişemiyorsa sunucuda `netio-patchman-server reset-mfa -email <adres>` komutu kullanılır (bkz. [kurulum.md](kurulum.md)).
