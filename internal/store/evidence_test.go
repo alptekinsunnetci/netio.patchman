@@ -26,12 +26,15 @@ func TestEvidenceChain(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	populate(t, s)
-	n, err := s.CollectEvidence(ctx, SLA{Critical: 15, High: 30}, BackupState{LastAt: time.Now().Add(-time.Hour)}, 5000)
+	// One backup state for both runs: its time is part of the source
+	// reference, as the stored backup.last_at setting is in production.
+	backup := BackupState{LastAt: time.Now().Add(-time.Hour)}
+	n, err := s.CollectEvidence(ctx, SLA{Critical: 15, High: 30}, backup, 5000)
 	if err != nil || n == 0 {
 		t.Fatalf("collect: %d %v", n, err)
 	}
 	// A second run adds nothing (cursors and the unique source reference).
-	if again, err := s.CollectEvidence(ctx, SLA{Critical: 15, High: 30}, BackupState{LastAt: time.Now().Add(-time.Hour)}, 5000); err != nil || again != 0 {
+	if again, err := s.CollectEvidence(ctx, SLA{Critical: 15, High: 30}, backup, 5000); err != nil || again != 0 {
 		t.Fatalf("second collect: %d %v", again, err)
 	}
 	items, err := s.EvidenceItems(ctx, EvidenceFilter{})
