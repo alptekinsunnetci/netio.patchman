@@ -351,7 +351,7 @@ Geçmişi'nde), eski `report.*` katalog anahtarları. `/reports` ve `/settings/a
 Tek sürümde uygulandı: migrasyon `0022_compliance` (SQLite ve PostgreSQL), `store/evidence.go`, `store/compliance.go`,
 `internal/compliance` (profiller, ölçümler, motor, dışa aktarma, toplayıcı), `web/pages_compliance.go` ve
 `compliance*.html`, REST API, dört dilde katalog, belgeler. PDF sunucuda saf Go ile (`github.com/go-pdf/fpdf`, MIT) ve
-gömülü DejaVu Sans yazı tipiyle (Bitstream Vera lisansı, `internal/compliance/fonts/LICENSE`) üretilir.
+gömülü DejaVu Sans yazı tipiyle (Bitstream Vera lisansı, `internal/pdffont/LICENSE`) üretilir.
 
 Testler: hash zinciri (değiştirme, silme, sondan silme), budama ve kesin sürüm koruması, veritabanı aktarımı sonrası zincir,
 platform sınıflandırması, profil ve katalog denetimi, uçtan uca rapor akışı (dört çerçeve tek raporda, aynı Windows

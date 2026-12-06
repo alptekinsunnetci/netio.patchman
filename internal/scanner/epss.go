@@ -52,7 +52,12 @@ func (s *Scanner) RefreshEPSS(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("epss: HTTP %d", resp.StatusCode)
 	}
-	entries, err := ParseEPSS(io.LimitReader(resp.Body, 256<<20))
+	return s.loadEPSS(ctx, resp.Body)
+}
+
+// loadEPSS replaces the stored scores with an EPSS file.
+func (s *Scanner) loadEPSS(ctx context.Context, r io.Reader) error {
+	entries, err := ParseEPSS(io.LimitReader(r, 256<<20))
 	if err != nil {
 		return fmt.Errorf("epss: %w", err)
 	}

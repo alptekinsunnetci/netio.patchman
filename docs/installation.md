@@ -105,6 +105,7 @@ The **Settings → Server configuration** page (administrators only) contains th
 | OSV API address, CISA KEV catalog (on/off and address) | `PATCHMAN_OSV_URL`, `PATCHMAN_KEV_URL` |
 | New version check (on/off and address) | `PATCHMAN_UPDATE_CHECK_URL` (`off` turns it off) |
 | End-of-life calendars, endoflife.date (on/off and address) | `PATCHMAN_EOL_URL` (`off` turns it off; the built-in calendar is used) |
+| Offline mode (scanning with imported data, no connections to external sources) | `PATCHMAN_OFFLINE` (see [section 8.1](#81-offline-mode)) |
 
 - Environment variables are only initial values: once a value is saved in the panel it replaces the environment variable. **Revert to environment variables** deletes the values saved in the panel.
 - The SMTP password is stored in the database, never shown on the page and never written to the audit log. Protect database backups accordingly.
@@ -229,7 +230,9 @@ Create the enrollment token with an expiry and a use limit and run the same comm
 | `PATCHMAN_REMOTE_UPDATES` | `true` | With `false`, package update jobs started in the panel do not run on this host |
 | `PATCHMAN_AUTO_UPDATE` | `true` | With `false`, the agent does not update itself (version pinning) |
 | `PATCHMAN_WINGET` | `true` | Windows: lists and installs updates of third-party programs with winget (`-DisableWinget` at installation) |
-| `PATCHMAN_CONTAINERS` | `true` | Linux: lists running Docker/Podman containers and reads the packages of their images for vulnerability matching (read only, nothing runs inside containers; RPM-based images need `rpm` on the host) |
+| `PATCHMAN_CONTAINERS` | `true` | Linux: lists running Docker/Podman containers and, on Kubernetes nodes, containerd/CRI-O containers (`crictl`), and reads the packages of their images for vulnerability matching (read only, nothing runs inside containers; RPM-based images need `rpm` on the host) |
+| `PATCHMAN_APPS` | `true` | Searches for application dependencies (npm, PyPI, Composer, Maven, Go, RubyGems, crates.io, NuGet) and reports them for vulnerability matching (read only, in the background at most every 6 hours) |
+| `PATCHMAN_APP_PATHS` | — | Directories of the application search (absolute paths, comma separated). When empty: `/var/www`, `/srv`, `/opt`, `/home`, `/usr/local/bin`, `/usr/local/lib`, `/usr/local/share` on Linux, `C:\inetpub`, `C:\ProgramData` on Windows |
 | `PATCHMAN_REFRESH_PACKAGE_LISTS` | `true` | Refreshes package lists at most every 6 hours (`apt-get update`, `zypper refresh`, `apk update`) |
 | `PATCHMAN_UPDATE_KEYS` | — | Public keys agent updates must be signed with (comma separated). When set, the agent only installs newer versions signed with one of them (see [Signed agent updates](#signed-agent-updates)) |
 | `PATCHMAN_CA_FILE` | — | Additional CA certificate |
@@ -534,11 +537,52 @@ The command removes the user's authenticator, passkeys and recovery codes and en
 ## 8. Networks without internet access
 
 - **Agents:** take the agent binary, the `netio-patchman-agent.service` file and the `install-agent.sh` script from the download addresses on the panel's **Agents** page, copy them to the host and install with the `--binary` option. On Windows use `install-agent.ps1` and `netio-patchman-agent-windows-amd64.exe` with `-Binary`.
-- **Vulnerability data:** on the **Server configuration** page point the OSV API address to a mirror in your network. Point the KEV catalog address to an internal copy or turn the catalog off. For Windows hosts, point the Microsoft Security Update Guide address to a proxy or turn it off; when off, only the CVEs Windows Update reports itself are used. (Environment variables: `PATCHMAN_OSV_URL`, `PATCHMAN_KEV_URL`, `PATCHMAN_MSRC_URL`.)
+- **Vulnerability data, offline mode:** the vulnerability data is downloaded on a machine with internet access and carried over as a folder; the server connects to no external source. See [section 8.1](#81-offline-mode).
+- **Vulnerability data, internal mirror:** on the **Server configuration** page point the OSV API address to a mirror in your network. Point the KEV catalog address to an internal copy or turn the catalog off. For Windows hosts, point the Microsoft Security Update Guide address to a proxy or turn it off; when off, only the CVEs Windows Update reports itself are used. (Environment variables: `PATCHMAN_OSV_URL`, `PATCHMAN_KEV_URL`, `PATCHMAN_MSRC_URL`.)
 - **New version check:** turn it off under **Server configuration → Version check** or point it to an internal `VERSION` file (`PATCHMAN_UPDATE_CHECK_URL=off`).
 - **End-of-life calendars:** turn off endoflife.date access on the **Server configuration** page (`PATCHMAN_EOL_URL=off`). The built-in calendar shipped with the release is used; it is updated with every netio.patchman release. If you have an internal mirror, give its address (it must answer in the `/api/<product>.json` format).
 - **Docker images:** building the server image needs `golang:1.26-alpine` and `gcr.io/distroless/static-debian12`, the database needs `postgres:17-alpine`. Pull them with `docker pull` and `docker save` on a machine with internet access and load them on the target with `docker load`.
 - The panel uses no external resources (CDNs, fonts).
+
+### 8.1 Offline mode
+
+In offline mode the server does not connect to OSV, CISA KEV, EPSS, Microsoft or endoflife.date; it matches vulnerabilities itself against imported OSV ecosystem archives.
+
+1. Download the data on a machine with internet access, using the server program or Docker image of the installed version:
+
+   ```sh
+   netio-patchman-server offline-download -out ./offline -ecosystems "Debian,Ubuntu,AlmaLinux,npm,PyPI"
+   # With the Docker image (move the image with docker save/load if it is on another machine):
+   mkdir -p offline
+   docker run --rm -u "$(id -u):$(id -g)" -v "$PWD/offline:/out" netio-patchman-server offline-download -out /out -ecosystems "Debian,Ubuntu"
+   ```
+
+   The ecosystems your installation uses are in the command shown in the **Server configuration → Offline vulnerability data** panel. Without `-ecosystems` all supported distribution and application ecosystems are downloaded (a large download). The addresses can be changed with `PATCHMAN_OSV_ARCHIVE_URL` (default `https://osv-vulnerabilities.storage.googleapis.com`), `PATCHMAN_KEV_URL` and `PATCHMAN_EPSS_URL`. The files can also be fetched with `curl` or `wget`: `<address>/<Ecosystem>/all.zip`.
+
+2. The folder looks like this; every `.zip` file up to two levels below `osv/` is imported, the KEV and EPSS files are optional:
+
+   ```
+   offline/
+   ├── osv/
+   │   ├── Debian/all.zip
+   │   ├── Ubuntu/all.zip
+   │   └── npm/all.zip
+   ├── known_exploited_vulnerabilities.json
+   └── epss_scores-current.csv.gz
+   ```
+
+3. Move the folder to the server and copy its contents into the `offline` folder of the data directory:
+
+   ```sh
+   # Docker Compose (data volume /data):
+   docker compose cp ./offline/. server:/data/offline
+   # Binary installation (PATCHMAN_DATA_DIR, default /var/lib/netio-patchman):
+   cp -r ./offline/. /var/lib/netio-patchman/offline/
+   ```
+
+4. Turn on **Offline mode** on the **Settings → Server configuration** page (or `PATCHMAN_OFFLINE=true`). The server imports the files within a few minutes and rescans all servers; the state is shown in the **Offline vulnerability data** panel on the same page. To stay current, repeat steps 1–3 regularly (e.g. weekly); only changed files are imported again, and the records of archives removed from the folder are deleted.
+
+In offline mode, findings on Windows servers come only from the CVEs Windows Update reports with the updates; end-of-life data comes from the built-in calendar shipped with the release.
 
 ## 9. REST API and monitoring
 

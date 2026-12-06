@@ -104,6 +104,7 @@ Geçişten önceki hale dönmek için `-in` ile aktarılan eski dosyayı (`/data
 | OSV API adresi, CISA KEV kataloğu (açık/kapalı ve adresi) | `PATCHMAN_OSV_URL`, `PATCHMAN_KEV_URL` |
 | Yeni sürüm denetimi (açık/kapalı ve adresi) | `PATCHMAN_UPDATE_CHECK_URL` (`off` ile kapanır) |
 | Destek bitiş takvimleri, endoflife.date (açık/kapalı ve adresi) | `PATCHMAN_EOL_URL` (`off` ile kapanır; yerleşik takvim kullanılır) |
+| Çevrimdışı mod (dış kaynaklara bağlanmadan, içe aktarılan veriyle tarama) | `PATCHMAN_OFFLINE` (bkz. [Bölüm 8.1](#81-çevrimdışı-mod)) |
 
 - Ortam değişkenleri yalnızca ilk değerdir: panelde bir kez kaydedilen değer ortam değişkeninin yerine geçer. **Ortam değişkenlerine dön** düğmesi paneldeki değerleri siler.
 - SMTP parolası veritabanında saklanır, sayfada hiçbir zaman gösterilmez ve denetim kaydına yazılmaz. Veritabanı yedeklerini buna göre koruyun.
@@ -228,7 +229,9 @@ Kayıt anahtarını süreli ve kullanım sınırlı oluşturup Ansible, Puppet v
 | `PATCHMAN_REMOTE_UPDATES` | `true` | `false` ise panelden başlatılan paket güncelleme işleri bu sunucuda çalıştırılmaz |
 | `PATCHMAN_AUTO_UPDATE` | `true` | `false` ise ajan kendini otomatik olarak güncellemez (sürüm sabitleme) |
 | `PATCHMAN_WINGET` | `true` | Windows: üçüncü taraf program güncellemelerini winget ile listeler ve kurar (kurulumda `-DisableWinget`) |
-| `PATCHMAN_CONTAINERS` | `true` | Linux: çalışan Docker/Podman konteynerlerini listeler, imajlarının paketlerini açık eşleştirmesi için okur (salt okuma, konteyner içinde komut çalışmaz; RPM tabanlı imajlar için sunucuda `rpm` gerekir) |
+| `PATCHMAN_CONTAINERS` | `true` | Linux: çalışan Docker/Podman konteynerlerini ve Kubernetes düğümlerinde containerd/CRI-O konteynerlerini (`crictl`) listeler, imajlarının paketlerini açık eşleştirmesi için okur (salt okuma, konteyner içinde komut çalışmaz; RPM tabanlı imajlar için sunucuda `rpm` gerekir) |
+| `PATCHMAN_APPS` | `true` | Uygulama bağımlılıklarını (npm, PyPI, Composer, Maven, Go, RubyGems, crates.io, NuGet) arar ve açık eşleştirmesi için bildirir (salt okuma, arka planda en fazla 6 saatte bir) |
+| `PATCHMAN_APP_PATHS` | — | Uygulama aramasının dizinleri (virgülle ayrılmış mutlak yollar). Boşsa Linux'ta `/var/www`, `/srv`, `/opt`, `/home`, `/usr/local/bin`, `/usr/local/lib`, `/usr/local/share`; Windows'ta `C:\inetpub`, `C:\ProgramData` |
 | `PATCHMAN_REFRESH_PACKAGE_LISTS` | `true` | Paket listelerini en fazla 6 saatte bir yeniler (`apt-get update`, `zypper refresh`, `apk update`) |
 | `PATCHMAN_CA_FILE` | — | Ek CA sertifikası |
 | `PATCHMAN_UPDATE_KEYS` | — | Ajan güncellemelerinin imzalanması gereken açık anahtarlar (virgülle ayrılmış). Tanımlıysa ajan yalnızca bu anahtarlardan biriyle imzalanmış, daha yeni sürümleri kurar (bkz. [İmzalı ajan güncellemeleri](#i̇mzalı-ajan-güncellemeleri)) |
@@ -533,11 +536,52 @@ Komut, kullanıcının doğrulayıcısını, geçiş anahtarlarını ve yedek ko
 ## 8. İnternet erişimi olmayan ortamlar
 
 - **Ajanlar:** Panelin **Ajan Yönetimi** sayfasındaki indirme adreslerinden ajan dosyasını, `netio-patchman-agent.service` dosyasını ve `install-agent.sh` betiğini alın, sunucuya kopyalayıp `--binary` seçeneğiyle kurun. Windows'ta `install-agent.ps1` ve `netio-patchman-agent-windows-amd64.exe` ile `-Binary` kullanılır.
-- **Güvenlik açığı verisi:** **Sunucu yapılandırması** sayfasında OSV API adresini iç ağdaki bir yansıya yönlendirin. KEV kataloğunun adresini iç ağdaki bir kopyaya çevirin veya kataloğu kapatın. Windows sunucuları için Microsoft Security Update Guide adresini bir vekil sunucuya yönlendirin ya da kapatın; kapalıyken yalnızca Windows Update'in kendisinin bildirdiği CVE'ler kullanılır. (Ortam değişkenleri: `PATCHMAN_OSV_URL`, `PATCHMAN_KEV_URL`, `PATCHMAN_MSRC_URL`.)
+- **Güvenlik açığı verisi, çevrimdışı mod:** Açık verisi internet erişimi olan bir makinede indirilip klasör olarak taşınır; sunucu hiçbir dış kaynağa bağlanmaz. Bkz. [Bölüm 8.1](#81-çevrimdışı-mod).
+- **Güvenlik açığı verisi, iç ağ yansısıyla:** **Sunucu yapılandırması** sayfasında OSV API adresini iç ağdaki bir yansıya yönlendirin. KEV kataloğunun adresini iç ağdaki bir kopyaya çevirin veya kataloğu kapatın. Windows sunucuları için Microsoft Security Update Guide adresini bir vekil sunucuya yönlendirin ya da kapatın; kapalıyken yalnızca Windows Update'in kendisinin bildirdiği CVE'ler kullanılır. (Ortam değişkenleri: `PATCHMAN_OSV_URL`, `PATCHMAN_KEV_URL`, `PATCHMAN_MSRC_URL`.)
 - **Yeni sürüm denetimi:** **Sunucu yapılandırması → Sürüm denetimi** bölümünden kapatın veya iç ağdaki bir `VERSION` dosyasına yönlendirin (`PATCHMAN_UPDATE_CHECK_URL=off`).
 - **Destek bitiş (EOL) takvimleri:** endoflife.date erişimini **Sunucu yapılandırması** sayfasından kapatın (`PATCHMAN_EOL_URL=off`). Sürümle birlikte gelen yerleşik takvim kullanılır; her netio.patchman sürümünde güncellenir. Kurum içi bir yansı varsa adresini verin (`/api/<ürün>.json` biçiminde yanıt vermelidir).
 - **Docker imajları:** Sunucu imajının derlenmesi için `golang:1.26-alpine` ve `gcr.io/distroless/static-debian12`, veritabanı için `postgres:17-alpine` gerekir. İnternete erişen bir makinede `docker pull` ve `docker save` ile alıp hedefte `docker load` ile yükleyin.
 - Panel dış kaynak (CDN, yazı tipi) kullanmaz.
+
+### 8.1 Çevrimdışı mod
+
+Çevrimdışı modda sunucu OSV, CISA KEV, EPSS, Microsoft ve endoflife.date'e bağlanmaz; açıkları içe aktarılan OSV ekosistem arşivleriyle kendisi eşleştirir.
+
+1. İnternet erişimi olan bir makinede verileri indirin. Kurulu sürümle aynı sürümün sunucu programını ya da Docker imajını kullanın:
+
+   ```sh
+   netio-patchman-server offline-download -out ./offline -ecosystems "Debian,Ubuntu,AlmaLinux,npm,PyPI"
+   # Docker imajıyla (imaj başka bir makinedeyse docker save/load ile taşıyın):
+   mkdir -p offline
+   docker run --rm -u "$(id -u):$(id -g)" -v "$PWD/offline:/out" netio-patchman-server offline-download -out /out -ecosystems "Debian,Ubuntu"
+   ```
+
+   Kurulumunuzun kullandığı ekosistemler **Sunucu yapılandırması → Çevrimdışı açık verisi** panelindeki komutta yazar. `-ecosystems` verilmezse desteklenen tüm dağıtım ve uygulama ekosistemleri indirilir (büyük bir indirmedir). Adresler `PATCHMAN_OSV_ARCHIVE_URL` (varsayılan `https://osv-vulnerabilities.storage.googleapis.com`), `PATCHMAN_KEV_URL` ve `PATCHMAN_EPSS_URL` ile değiştirilebilir. Dosyalar `curl` veya `wget` ile de alınabilir: `<adres>/<Ekosistem>/all.zip`.
+
+2. Klasör yapısı şöyledir; `osv/` altında en fazla iki düzey derinlikteki her `.zip` dosyası içe aktarılır, KEV ve EPSS dosyaları isteğe bağlıdır:
+
+   ```
+   offline/
+   ├── osv/
+   │   ├── Debian/all.zip
+   │   ├── Ubuntu/all.zip
+   │   └── npm/all.zip
+   ├── known_exploited_vulnerabilities.json
+   └── epss_scores-current.csv.gz
+   ```
+
+3. Klasörü sunucuya taşıyın ve içeriğini veri dizinindeki `offline` klasörüne kopyalayın:
+
+   ```sh
+   # Docker Compose (veri birimi /data):
+   docker compose cp ./offline/. server:/data/offline
+   # İkili dosya kurulumu (PATCHMAN_DATA_DIR, varsayılan /var/lib/netio-patchman):
+   cp -r ./offline/. /var/lib/netio-patchman/offline/
+   ```
+
+4. **Sistem Ayarları → Sunucu yapılandırması** sayfasında **Çevrimdışı mod**'u açın (ya da `PATCHMAN_OFFLINE=true`). Sunucu dosyaları birkaç dakika içinde içe aktarır ve tüm sunucuları yeniden tarar; durum aynı sayfadaki **Çevrimdışı açık verisi** panelinde görünür. Güncel kalmak için 1–3. adımları düzenli olarak (ör. haftada bir) tekrarlayın; yalnızca değişen dosyalar yeniden içe aktarılır, klasörden silinen arşivlerin kayıtları kaldırılır.
+
+Çevrimdışı modda Windows sunucularında bulgular yalnızca Windows Update'in güncellemelerle bildirdiği CVE'lerden oluşur; destek bitişi (EOL) bilgisi sürümle gelen yerleşik takvimden alınır.
 
 ## 9. REST API ve izleme
 

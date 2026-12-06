@@ -65,7 +65,11 @@ func (s *Source) url() string {
 	if s.System == nil {
 		return ""
 	}
-	return s.System.Get().EOLURL
+	// Offline mode: the built-in calendars only.
+	if sys := s.System.Get(); !sys.Offline {
+		return sys.EOLURL
+	}
+	return ""
 }
 
 // Refresh downloads every calendar the package uses. A product that fails

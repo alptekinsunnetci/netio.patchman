@@ -14,6 +14,7 @@ import (
 	"net/mail"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -57,6 +58,14 @@ func fakeOSV(t *testing.T) *httptest.Server {
 			"summary":"Heap overflow in X.509 parser","details":"` + cveDescription + `",
 			"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
 			"references":[{"type":"ADVISORY","url":"https://security-tracker.debian.org/tracker/CVE-2026-0001"}]}`,
+		// Application ecosystems: one fix per release line (SEMVER), and a
+		// PyPI name that differs from the queried (normalized) one in case.
+		"GHSA-35jh-r3h4-6jhm": `{"id":"GHSA-35jh-r3h4-6jhm","modified":"2026-11-01T00:00:00Z","aliases":["CVE-2026-0101"],"summary":"Command Injection in lodash",
+			"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:H"}],
+			"affected":[{"package":{"name":"lodash","ecosystem":"npm"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"4.17.12"}]},
+			{"type":"SEMVER","events":[{"introduced":"4.17.13"},{"fixed":"4.17.21"}]}]}]}`,
+		"PYSEC-2026-1": `{"id":"PYSEC-2026-1","modified":"2026-11-01T00:00:00Z","aliases":["CVE-2026-0102"],"details":"SQL injection in QuerySet.values()",
+			"affected":[{"package":{"name":"Django","ecosystem":"PyPI"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"4.2"},{"fixed":"4.2.16"}]}]}]}`,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/querybatch", func(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +90,12 @@ func fakeOSV(t *testing.T) *httptest.Server {
 			var res result
 			if q.Package.Ecosystem == "Debian:12" && q.Package.Name == "openssl" && q.Version == "3.0.11-1~deb12u2" {
 				res.Vulns = []vref{{"DEBIAN-CVE-2026-0001", "2026-11-01T00:00:00Z"}}
+			}
+			if q.Package.Ecosystem == "npm" && q.Package.Name == "lodash" && q.Version == "4.17.20" {
+				res.Vulns = []vref{{"GHSA-35jh-r3h4-6jhm", "2026-11-01T00:00:00Z"}}
+			}
+			if q.Package.Ecosystem == "PyPI" && q.Package.Name == "django" && q.Version == "4.2.11" {
+				res.Vulns = []vref{{"PYSEC-2026-1", "2026-11-01T00:00:00Z"}}
 			}
 			out.Results = append(out.Results, res)
 		}
@@ -138,15 +153,17 @@ type env struct {
 	scan     *scanner.Scanner
 	notifier *notify.Notifier
 	sys      *settings.Live
-	sender   *captureSender
-	client   *http.Client
-	updates  *updatecheck.Checker
-	latest   atomic.Value // VERSION served by the fake repository
-	backups  *backup.Runner
-	channels *notify.Dispatcher
-	telegram string // fake Telegram API base
-	hooks    *hooks // records webhook and Telegram requests
-	selfUpd  *selfupdate.Manager
+	// offlineDir is the scanner's offline data directory.
+	offlineDir string
+	sender     *captureSender
+	client     *http.Client
+	updates    *updatecheck.Checker
+	latest     atomic.Value // VERSION served by the fake repository
+	backups    *backup.Runner
+	channels   *notify.Dispatcher
+	telegram   string // fake Telegram API base
+	hooks      *hooks // records webhook and Telegram requests
+	selfUpd    *selfupdate.Manager
 	// signKey is the public key the Linux amd64 agent of the test release is
 	// signed with (the Windows agent stays unsigned).
 	signKey string
@@ -199,7 +216,8 @@ func newEnvOpts(t *testing.T, capture bool, adjust func(*web.Options)) *env {
 		sender = e.sender
 	}
 	e.notifier = notify.New(notify.Options{Store: st, L: l, F: f, Logger: logger, System: e.sys, Renderer: renderer, Sender: sender})
-	e.scan = scanner.New(scanner.Options{Store: st, OSV: scanner.NewOSVClient(osv.URL), System: e.sys, Logger: logger, L: l})
+	e.offlineDir = filepath.Join(t.TempDir(), "offline")
+	e.scan = scanner.New(scanner.Options{Store: st, OSV: scanner.NewOSVClient(osv.URL), System: e.sys, Logger: logger, L: l, OfflineDir: e.offlineDir})
 
 	// Agent distribution directory with a newer agent release.
 	dist := t.TempDir()

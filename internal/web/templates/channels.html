@@ -95,6 +95,20 @@
       <label class="field"><span class="field__label">{{t "channel.field.key"}}</span><input class="field__input mono" type="text" name="key" value="{{index $f "key"}}" maxlength="255" placeholder="netio.patchman.event"></label>
       <p class="field__hint">{{t "channel.help.zabbix"}}</p>
     </div>
+    <div data-show-when="type=syslog">
+      <div class="form-grid">
+        <label class="field"><span class="field__label">{{t "channel.field.syslog_server"}}</span><input class="field__input mono" type="text" name="syslog_server" value="{{index $f "syslog_server"}}" maxlength="255" placeholder="siem.your-domain:6514"></label>
+        <label class="field"><span class="field__label">{{t "channel.field.transport"}}</span>
+          <select class="field__input" name="transport">{{range $d.SyslogTransports}}<option value="{{.}}"{{if eq (index $f "transport") .}} selected{{end}}>{{t (printf "channel.transport.%s" .)}}</option>{{end}}</select></label>
+        <label class="field"><span class="field__label">{{t "channel.field.format"}}</span>
+          <select class="field__input" name="format">{{range $d.SyslogFormats}}<option value="{{.}}"{{if eq (index $f "format") .}} selected{{end}}>{{t (printf "channel.format.%s" .)}}</option>{{end}}</select></label>
+      </div>
+      <label class="check-label"><input type="checkbox" name="audit" value="1"{{if eq (index $f "audit") "1"}} checked{{end}}> {{t "channel.field.audit"}}</label>
+      <label class="field"><span class="field__label">{{t "channel.field.ca_pem"}}</span>
+        <textarea class="field__input mono" name="ca_pem" rows="4" maxlength="16384" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+        <span class="field__hint">{{t "channel.help.ca_pem"}}</span></label>
+      <p class="field__hint">{{t "channel.help.syslog"}}</p>
+    </div>
     <fieldset class="fieldset">
       <legend>{{t "channel.field.events"}}</legend>
       <div class="checklist">{{range $d.Events}}<label class="check-label"><input type="checkbox" name="events" value="{{.}}"> {{t (printf "channel.event.%s" .)}}</label>{{end}}</div>

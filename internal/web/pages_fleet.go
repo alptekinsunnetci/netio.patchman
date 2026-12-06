@@ -162,8 +162,10 @@ func (s *Server) server(w http.ResponseWriter, r *http.Request) {
 	userID := sessionFrom(r).user.ID
 	watchedCount, _ := s.st.CountHostWatched(ctx, userID, id)
 	containerCount, _ := s.st.CountHostContainers(ctx, id)
+	appFiles, appFindings, _ := s.st.CountHostApps(ctx, id)
 	data := map[string]any{"Host": h, "Tab": tab, "Online": h.Online(s.offlineAfter()), "Q": q, "WatchedCount": watchedCount,
 		"ContainerCount": containerCount, "ContainersSupported": h.Supports(protocol.CapContainers),
+		"AppFileCount": appFiles, "AppFindingCount": appFindings, "AppsSupported": h.Supports(protocol.CapApps),
 		"OSEOL":         osEOL(s.hostEOL(ctx, h, nil)),
 		"ScanSupported": scanner.TargetFor(h.HostInfo()).Supported()}
 	pg := pageNumber(r)
@@ -213,6 +215,28 @@ func (s *Server) server(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		data["Images"], data["ImageFindings"], data["ImageMore"] = imgs, byImage, more
+	case "apps":
+		files, err := s.st.HostApps(ctx, id)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		findings, err := s.st.AppFindings(ctx, id, "")
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		at, err := s.st.AppsScannedAt(ctx, id)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		// At most 500 findings on the page; the API has all.
+		more := 0
+		if len(findings) > 500 {
+			findings, more = findings[:500], len(findings)-500
+		}
+		data["Apps"], data["AppFindings"], data["AppMore"], data["AppsScannedAt"] = files, findings, more, at
 	case "watched":
 		rows, missing, err := s.st.HostWatched(ctx, userID, id)
 		if err != nil {

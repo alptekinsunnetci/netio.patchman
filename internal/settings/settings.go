@@ -26,6 +26,7 @@ const (
 	KeyEmailAgentOffline    = "email.agent_offline"
 	KeyEmailJobFailed       = "email.job_failed"
 	KeyEmailServerUpdate    = "email.server_update"
+	KeyEmailSummary         = "email.summary"
 	KeyAgentOfflineMinutes  = "agent.offline_minutes"
 	KeyAgentCheckinSeconds  = "agent.checkin_seconds"
 	KeyAgentReportMinutes   = "agent.report_minutes"
@@ -117,10 +118,13 @@ type Values struct {
 	EmailAgentOffline    bool
 	EmailJobFailed       bool
 	EmailServerUpdate    bool // a new netio.patchman version was published
-	AgentOfflineMinutes  int
-	AgentCheckinSeconds  int
-	AgentReportMinutes   int
-	AgentAutoUpdate      bool
+	// EmailSummary sends the management summary: off, weekly or monthly
+	// (internal/summary).
+	EmailSummary        string
+	AgentOfflineMinutes int
+	AgentCheckinSeconds int
+	AgentReportMinutes  int
+	AgentAutoUpdate     bool
 	// AgentUpdateKeys are release signing keys (base64 Ed25519) agents that
 	// trust none yet pin at their next check-in.
 	AgentUpdateKeys  []string
@@ -214,6 +218,7 @@ func Defaults() Values {
 		EmailAgentOffline:           false,
 		EmailJobFailed:              true,
 		EmailServerUpdate:           true,
+		EmailSummary:                "off",
 		AgentOfflineMinutes:         10,
 		AgentCheckinSeconds:         60,
 		AgentReportMinutes:          60,
@@ -288,6 +293,10 @@ func FromMap(raw map[string]string) Values {
 	b(KeyEmailAgentOffline, &v.EmailAgentOffline)
 	b(KeyEmailJobFailed, &v.EmailJobFailed)
 	b(KeyEmailServerUpdate, &v.EmailServerUpdate)
+	switch s := raw[KeyEmailSummary]; s {
+	case "off", "weekly", "monthly":
+		v.EmailSummary = s
+	}
 	b(KeyScanEnabled, &v.ScanEnabled)
 	b(KeyAgentAutoUpdate, &v.AgentAutoUpdate)
 	if keys, err := agentsign.ParsePublicKeys(raw[KeyAgentUpdateKeys]); err == nil {

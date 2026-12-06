@@ -27,6 +27,9 @@
       <label class="field"><span class="field__label">{{t "settings.email.digest_threshold"}}</span>
         <input class="field__input" type="number" name="email_digest_threshold" min="1" max="1000" value="{{$c.EmailDigestThreshold}}">
         <span class="field__hint">{{t "settings.email.digest_threshold_hint"}}</span></label>
+      <label class="field"><span class="field__label">{{t "settings.email.summary"}}</span>
+        <select class="field__input" name="email_summary">{{range $d.SummaryKinds}}<option value="{{.}}"{{if eq $c.EmailSummary .}} selected{{end}}>{{t (printf "summary.kind.%s" .)}}</option>{{end}}</select>
+        <span class="field__hint">{{t "settings.email.summary_hint"}} <a href="#summary">{{t "settings.summary.more"}}</a></span></label>
     </div>
     <label class="field"><span class="field__label">{{t "settings.email.recipients"}}</span>
       <textarea class="field__input field__input--area" name="email_recipients" rows="3" placeholder="{{t "settings.email.recipients_placeholder"}}">{{$d.Recipients}}</textarea>
@@ -202,4 +205,19 @@
     </form>
   </section>
 </div>
+
+<section class="panel" id="summary">
+  <h2 class="panel__title">{{t "settings.summary.title"}}</h2>
+  <p class="muted">{{t "settings.summary.body"}}</p>
+  <form class="form form--row" method="post" action="/settings/summary/send">
+    {{template "csrf" $root}}
+    <label class="field"><span class="field__label">{{t "settings.summary.period"}}</span>
+      <select class="field__input" name="kind"><option value="weekly">{{t "summary.kind.weekly"}}</option><option value="monthly"{{if eq $c.EmailSummary "monthly"}} selected{{end}}>{{t "summary.kind.monthly"}}</option></select></label>
+    <div class="field field--end"><button class="button" type="submit"{{if not $d.EmailConfigured}} disabled{{end}}>{{t "settings.summary.send"}}</button></div>
+  </form>
+  <div class="button-row">
+    <a class="button button--sm" href="/settings/summary.pdf?kind=weekly">{{template "icon" "download"}}{{t "settings.summary.pdf_weekly"}}</a>
+    <a class="button button--sm" href="/settings/summary.pdf?kind=monthly">{{template "icon" "download"}}{{t "settings.summary.pdf_monthly"}}</a>
+  </div>
+</section>
 {{end}}

@@ -1,8 +1,10 @@
 {{.N.Heading}}
 {{if .N.Body}}{{.N.Body}}
 {{end}}
-{{range .N.Rows}}{{.Label}}: {{.Value}}
-{{end}}{{if .N.Output}}
+{{range .N.Rows}}{{if .Section}}
+{{.Label}}
+{{else}}{{.Label}}: {{.Value}}
+{{end}}{{end}}{{if .N.Output}}
 {{.N.Output}}
 {{end}}{{if .N.LinkURL}}
 {{.N.LinkText}}:

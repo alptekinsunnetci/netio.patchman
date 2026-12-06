@@ -66,6 +66,7 @@
   <a class="tab{{if eq $d.Tab "watched"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=watched">{{t "server.tab.watched"}} <span class="tab__count">{{$d.WatchedCount}}</span></a>
   <a class="tab{{if eq $d.Tab "software"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=software">{{t "server.tab.software"}}</a>
   {{if or $d.ContainersSupported $d.ContainerCount}}<a class="tab{{if eq $d.Tab "containers"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=containers">{{t "server.tab.containers"}} <span class="tab__count">{{$d.ContainerCount}}</span></a>{{end}}
+  {{if or $d.AppsSupported $d.AppFileCount}}<a class="tab{{if eq $d.Tab "apps"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=apps">{{t "server.tab.apps"}} <span class="tab__count">{{$d.AppFindingCount}}</span></a>{{end}}
   <a class="tab{{if eq $d.Tab "health"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=health">{{t "server.tab.health"}}</a>
   <a class="tab{{if eq $d.Tab "jobs"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=jobs">{{t "server.tab.jobs"}}</a>
   <a class="tab{{if eq $d.Tab "info"}} is-active{{end}}" href="/servers/{{$h.ID}}?tab=info">{{t "server.tab.info"}}</a>
@@ -388,6 +389,55 @@
 </section>
 {{else}}
 <section class="panel">{{template "empty" (t "containers.empty")}}</section>
+{{end}}
+{{else if eq $d.Tab "apps"}}
+<p class="alert alert--info">{{t "apps.about"}}{{if not $d.AppsSupported}} {{t "apps.not_supported"}}{{end}}{{if not $d.AppsScannedAt.IsZero}} {{t "apps.last_search" "time" (datetime $d.AppsScannedAt)}}{{end}}</p>
+{{if $d.AppFindings}}
+<section class="panel panel--flush">
+  <div class="panel__head"><h2 class="panel__title">{{t "apps.findings_title" "count" $d.AppFindingCount}}</h2></div>
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>{{t "vuln.field.cve_id"}}</th><th>{{t "vuln.field.severity"}}</th><th class="num">{{t "vuln.field.cvss_score"}}</th><th>{{t "vuln.field.affected_package"}}</th><th>{{t "vuln.field.installed_version"}}</th><th>{{t "vuln.field.fixed_version"}}</th><th>{{t "apps.field.file"}}</th></tr></thead>
+    <tbody>
+    {{range $d.AppFindings}}
+    <tr>
+      <td><a class="mono" href="/vulnerabilities/{{.CVEID}}">{{.CVEID}}</a> {{if .KnownExploited}}{{template "kev"}}{{end}}{{if .Title}}<div class="cell-sub" lang="en">{{truncate .Title 90}}</div>{{end}}</td>
+      <td>{{template "sev" .Severity}}</td>
+      <td class="num mono">{{cvss .CVSSScore}}</td>
+      <td class="mono">{{.PackageName}}<div class="cell-sub">{{.Ecosystem}}</div></td>
+      <td class="mono">{{.InstalledVersion}}</td>
+      <td>{{if .FixedVersion}}<span class="mono">{{.FixedVersion}}</span>{{else}}<span class="muted">{{t "vuln.fix_not_available"}}</span>{{end}}</td>
+      <td class="mono break">{{.Path}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{with $d.AppMore}}<p class="muted panel__foot">{{t "containers.more" "count" .}}</p>{{end}}
+</section>
+{{end}}
+{{if $d.Apps}}
+<section class="panel panel--flush">
+  <div class="panel__head"><h2 class="panel__title">{{t "apps.files_title" "count" (len $d.Apps)}}</h2></div>
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>{{t "apps.field.file"}}</th><th>{{t "apps.field.type"}}</th><th class="num">{{t "containers.field.packages"}}</th><th>{{t "apps.field.vulns"}}</th><th>{{t "containers.field.scan"}}</th></tr></thead>
+    <tbody>
+    {{range $d.Apps}}
+    <tr>
+      <td class="mono break">{{.Path}}</td>
+      <td>{{.Ecosystem}}<div class="cell-sub">{{t (printf "apps.kind.%s" .Kind)}}</div></td>
+      <td class="num">{{.PackageCount}}</td>
+      <td>{{if .Total}}{{template "sevcounts" .Vulns}}{{else if .ScannedAt.IsZero}}<span class="muted">{{t "containers.pending"}}</span>{{else}}<span class="muted">{{t "apps.none"}}</span>{{end}}</td>
+      <td>{{if .ScannedAt.IsZero}}<span class="muted">{{t "containers.pending"}}</span>{{else}}{{datetime .ScannedAt}}{{end}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</section>
+{{else}}
+<section class="panel">{{template "empty" (t "apps.empty")}}</section>
 {{end}}
 {{else if eq $d.Tab "software"}}
 <section class="panel panel--flush">

@@ -19,15 +19,26 @@ import (
 )
 
 // Container scanning (CapContainers, Linux): the agent lists running Docker
-// and Podman containers, reads each image's os-release and package database
+// and Podman containers and, on Kubernetes nodes, containerd/CRI-O
+// containers through crictl; it reads each image's os-release and package database
 // from the container's root file system (/proc/<pid>/root, else the overlay
 // merged directory) and reports them; the server matches the packages like
 // a host's. Files are opened through os.Root, so symbolic links inside a
 // container never lead to the host's files. Nothing runs inside containers
 // (no exec); rpm databases are read with the host's rpm binary (--root).
 
-// containerRuntimes are tried in this order.
-var containerRuntimes = []string{"docker", "podman"}
+// containerRuntimes are tried in this order; a container seen through an
+// earlier runtime (cri-dockerd behind crictl) is not listed twice.
+var containerRuntimes = []string{"docker", "podman", "crictl"}
+
+// criEndpoints are tried when crictl's own configuration does not reach a
+// runtime: k3s and RKE2 (containerd) and MicroK8s keep their sockets apart.
+var criEndpoints = []string{
+	"/run/k3s/containerd/containerd.sock",
+	"/var/snap/microk8s/common/run/containerd.sock",
+	"/run/containerd/containerd.sock",
+	"/run/crio/crio.sock",
+}
 
 // containerInspect is the part of "docker/podman inspect" the agent uses.
 type containerInspect struct {
@@ -46,6 +57,8 @@ type containerInspect struct {
 		Running bool `json:"Running"`
 		Pid     int  `json:"Pid"`
 	} `json:"State"`
+	// runtime overrides the runtime name (crictl: containerd or cri-o).
+	runtime string
 }
 
 // ContainersSupported reports whether this platform can scan containers.
@@ -60,11 +73,18 @@ func CollectContainers(ctx context.Context) ([]protocol.Container, []protocol.Co
 		errs       []string
 	)
 	seenImage := map[string]bool{}
+	seenContainer := map[string]bool{}
 	for _, rt := range containerRuntimes {
 		if _, err := exec.LookPath(rt); err != nil {
 			continue
 		}
-		list, err := inspectRunning(ctx, rt)
+		var list []containerInspect
+		var err error
+		if rt == "crictl" {
+			list, err = inspectCRI(ctx)
+		} else {
+			list, err = inspectRunning(ctx, rt)
+		}
 		if err != nil {
 			// A runtime installed but not running is normal: no containers.
 			if !errors.Is(err, errRuntimeDown) {
@@ -76,6 +96,10 @@ func CollectContainers(ctx context.Context) ([]protocol.Container, []protocol.Co
 			if len(containers) >= protocol.MaxContainers {
 				break
 			}
+			if seenContainer[c.ID] {
+				continue
+			}
+			seenContainer[c.ID] = true
 			imageID := c.Image
 			if imageID != "" && !strings.HasPrefix(imageID, "sha256:") {
 				imageID = "sha256:" + imageID
@@ -84,7 +108,11 @@ func CollectContainers(ctx context.Context) ([]protocol.Container, []protocol.Co
 			if c.ImageName != "" {
 				ref = c.ImageName
 			}
-			containers = append(containers, protocol.Container{ID: c.ID, Name: strings.TrimPrefix(c.Name, "/"), Image: ref, ImageID: imageID, Runtime: rt})
+			runtimeName := rt
+			if c.runtime != "" {
+				runtimeName = c.runtime
+			}
+			containers = append(containers, protocol.Container{ID: c.ID, Name: strings.TrimPrefix(c.Name, "/"), Image: ref, ImageID: imageID, Runtime: runtimeName})
 			if seenImage[imageID] || len(images) >= protocol.MaxContainerImages {
 				continue
 			}
@@ -132,6 +160,138 @@ func inspectRunning(ctx context.Context, rt string) ([]containerInspect, error) 
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	return list, nil
+}
+
+// criInspect is the part of "crictl inspect" the agent uses.
+type criInspect struct {
+	Status struct {
+		ID       string `json:"id"`
+		State    string `json:"state"`
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+		Image struct {
+			Image string `json:"image"`
+		} `json:"image"`
+		ImageRef string            `json:"imageRef"`
+		Labels   map[string]string `json:"labels"`
+	} `json:"status"`
+	Info struct {
+		Pid int `json:"pid"`
+	} `json:"info"`
+}
+
+// inspectCRI returns the running containers of the node's CRI runtime
+// (containerd or CRI-O) through crictl.
+func inspectCRI(ctx context.Context) ([]containerInspect, error) {
+	var base []string
+	out, _, err := run(ctx, time.Minute, "crictl", "ps", "-q")
+	if err != nil {
+		// crictl's configuration may point elsewhere: try the known sockets.
+		for _, sock := range criEndpoints {
+			if _, serr := os.Stat(sock); serr != nil {
+				continue
+			}
+			args := []string{"--runtime-endpoint", "unix://" + sock}
+			if o, _, e := run(ctx, time.Minute, "crictl", append(args, "ps", "-q")...); e == nil {
+				base, out, err = args, o, nil
+				break
+			}
+		}
+		if err != nil {
+			return nil, errRuntimeDown
+		}
+	}
+	name := criRuntimeName(ctx, base)
+	ids := strings.Fields(string(out))
+	if len(ids) > protocol.MaxContainers {
+		ids = ids[:protocol.MaxContainers]
+	}
+	var list []containerInspect
+	for len(ids) > 0 {
+		n := min(len(ids), 50)
+		out, _, err := run(ctx, 2*time.Minute, "crictl", append(append(append([]string{}, base...), "inspect", "-o", "json"), ids[:n]...)...)
+		ids = ids[n:]
+		if err != nil && len(out) == 0 {
+			continue // containers may stop between ps and inspect
+		}
+		parsed, perr := parseCRIInspect(out, name)
+		if perr != nil {
+			return list, perr
+		}
+		list = append(list, parsed...)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	return list, nil
+}
+
+// parseCRIInspect reads one or more "crictl inspect" JSON documents (crictl
+// prints one object per container, or an array).
+func parseCRIInspect(out []byte, runtimeName string) ([]containerInspect, error) {
+	var list []containerInspect
+	dec := json.NewDecoder(strings.NewReader(string(out)))
+	for {
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			if errors.Is(err, io.EOF) {
+				return list, nil
+			}
+			return list, err
+		}
+		var docs []criInspect
+		if trimmed := strings.TrimSpace(string(raw)); strings.HasPrefix(trimmed, "[") {
+			if err := json.Unmarshal(raw, &docs); err != nil {
+				return list, err
+			}
+		} else {
+			var d criInspect
+			if err := json.Unmarshal(raw, &d); err != nil {
+				return list, err
+			}
+			docs = []criInspect{d}
+		}
+		for _, d := range docs {
+			if d.Status.State != "CONTAINER_RUNNING" || d.Status.ID == "" {
+				continue
+			}
+			var c containerInspect
+			c.ID, c.runtime = d.Status.ID, runtimeName
+			c.Name = d.Status.Metadata.Name
+			if ns, pod := d.Status.Labels["io.kubernetes.pod.namespace"], d.Status.Labels["io.kubernetes.pod.name"]; ns != "" && pod != "" {
+				c.Name = ns + "/" + pod + "/" + c.Name
+			}
+			c.Config.Image = d.Status.Image.Image
+			c.Image = criImageID(d.Status.ImageRef)
+			c.State.Running, c.State.Pid = true, d.Info.Pid
+			list = append(list, c)
+		}
+	}
+}
+
+// criImageID turns a CRI image reference into an image id: containerd
+// reports "sha256:<id>", CRI-O the repository digest "repo@sha256:<digest>".
+func criImageID(ref string) string {
+	if _, digest, ok := strings.Cut(ref, "@"); ok {
+		ref = digest
+	}
+	if strings.HasPrefix(ref, "sha256:") {
+		return ref
+	}
+	return ""
+}
+
+// criRuntimeName asks crictl which runtime it talks to.
+func criRuntimeName(ctx context.Context, base []string) string {
+	out, _, _ := run(ctx, 30*time.Second, "crictl", append(append([]string{}, base...), "version")...)
+	for _, line := range strings.Split(string(out), "\n") {
+		if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "RuntimeName" {
+			v = strings.ToLower(strings.TrimSpace(v))
+			if strings.Contains(v, "cri-o") || strings.Contains(v, "crio") {
+				return "cri-o"
+			}
+		}
+	}
+	return "containerd"
 }
 
 // containerRoot returns the path of a container's root file system.

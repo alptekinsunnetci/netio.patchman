@@ -19,10 +19,11 @@ const (
 	ChannelServiceNow = "servicenow" // opens an incident (or a record of another table)
 	ChannelGLPI       = "glpi"       // opens a ticket
 	ChannelZabbix     = "zabbix"     // sends a trapper item value (Zabbix sender protocol)
+	ChannelSyslog     = "syslog"     // RFC 5424 or CEF over UDP, TCP or TLS (SIEM)
 )
 
 // ChannelTypes lists the channel types in form order.
-var ChannelTypes = []string{ChannelSlack, ChannelTeams, ChannelTelegram, ChannelWebhook, ChannelJira, ChannelServiceNow, ChannelGLPI, ChannelZabbix}
+var ChannelTypes = []string{ChannelSlack, ChannelTeams, ChannelTelegram, ChannelWebhook, ChannelJira, ChannelServiceNow, ChannelGLPI, ChannelZabbix, ChannelSyslog}
 
 // ValidChannelType reports whether t is a known channel type.
 func ValidChannelType(t string) bool {
@@ -85,6 +86,12 @@ func (c Channel) Accepts(level, event string) bool {
 		return false
 	}
 	return LevelRank(level) >= LevelRank(c.MinLevel)
+}
+
+// ForwardsAudit reports whether the channel also receives audit records
+// (syslog channels with the option set).
+func (c Channel) ForwardsAudit() bool {
+	return c.Enabled && c.Type == ChannelSyslog && c.Config["audit"] == "1"
 }
 
 // Failing reports whether the last delivery attempt failed (a success

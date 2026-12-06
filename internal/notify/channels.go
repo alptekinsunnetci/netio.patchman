@@ -49,8 +49,8 @@ func Text(l i18n.Localizer, n store.Notification) string {
 const DefaultTelegramAPI = "https://api.telegram.org"
 
 // Dispatcher forwards notifications to Slack, Microsoft Teams, Telegram and
-// generic webhooks, and opens tickets in Jira, ServiceNow and GLPI or sends
-// Zabbix trapper values. Notifications are queued and sent by Run; a failed
+// generic webhooks, and opens tickets in Jira, ServiceNow and GLPI, sends
+// Zabbix trapper values or syslog messages (with the audit log, if chosen). Notifications are queued and sent by Run; a failed
 // delivery is retried three times and then recorded on the channel and in
 // its delivery history (never as a new notification, so a broken channel
 // cannot cause a loop).
@@ -63,6 +63,7 @@ type Dispatcher struct {
 	telegramAPI string
 	retryDelays []time.Duration
 	q           chan store.Notification
+	qa          chan store.AuditEntry // audit records for syslog channels
 	// sending bounds concurrent deliveries; a channel waiting for a retry
 	// does not hold up the others.
 	sending chan struct{}
@@ -83,7 +84,7 @@ type DispatcherOptions struct {
 // NewDispatcher returns a Dispatcher; call Run to start delivery.
 func NewDispatcher(o DispatcherOptions) *Dispatcher {
 	d := &Dispatcher{st: o.Store, l: o.L, sys: o.System, logger: o.Logger, telegramAPI: o.TelegramAPI, retryDelays: o.RetryDelays,
-		client: &http.Client{Timeout: 15 * time.Second}, q: make(chan store.Notification, 256), sending: make(chan struct{}, 8)}
+		client: &http.Client{Timeout: 15 * time.Second}, q: make(chan store.Notification, 256), qa: make(chan store.AuditEntry, 512), sending: make(chan struct{}, 8)}
 	if d.telegramAPI == "" {
 		d.telegramAPI = DefaultTelegramAPI
 	}
@@ -111,6 +112,8 @@ func (d *Dispatcher) Run(ctx context.Context) {
 			return
 		case n := <-d.q:
 			d.deliver(ctx, n)
+		case e := <-d.qa:
+			d.deliverAudit(ctx, e)
 		}
 	}
 }
@@ -254,6 +257,8 @@ func (d *Dispatcher) Send(ctx context.Context, c store.Channel, n store.Notifica
 		return d.clean(c, d.ticket(ctx, c, n, m))
 	case store.ChannelZabbix:
 		return d.clean(c, d.zabbix(ctx, c, n, m))
+	case store.ChannelSyslog:
+		return d.clean(c, d.syslogNotification(ctx, c, n, m))
 	default:
 		return fmt.Errorf("unknown channel type %q", c.Type)
 	}
@@ -284,7 +289,11 @@ func (d *Dispatcher) clean(c store.Channel, err error) error {
 		return nil
 	}
 	msg := err.Error()
-	for _, secret := range []string{c.URL, c.Secret, c.Config["app_token"]} {
+	secrets := []string{c.Secret, c.Config["app_token"]}
+	if c.Type != store.ChannelSyslog {
+		secrets = append(secrets, c.URL) // webhook addresses and bot tokens are secret; a syslog server address is not
+	}
+	for _, secret := range secrets {
 		if len(secret) >= 8 {
 			msg = strings.ReplaceAll(msg, secret, "***")
 		}

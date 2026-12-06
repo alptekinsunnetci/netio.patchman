@@ -63,7 +63,14 @@ type Config struct {
 	EPSSURL      string // empty disables EPSS scores
 	EOLURL       string // empty: only the built-in support calendars
 	UpdateURL    string // empty disables the new-version check
+	// Offline matches against vulnerability data imported from OfflineDir
+	// instead of the online sources (air-gapped installs, PATCHMAN_OFFLINE).
+	Offline bool
 }
+
+// OfflineDir is where offline vulnerability data is dropped: OSV ecosystem
+// archives in osv/, the KEV catalog and the EPSS file.
+func (c Config) OfflineDir() string { return filepath.Join(c.DataDir, "offline") }
 
 // DatabasePath is the SQLite database file. With PostgreSQL it is the file
 // imported on the first start (see store.ImportSQLite).
@@ -230,6 +237,10 @@ func Load(b *i18n.Bundle, getenv func(string) string) (Config, error) {
 		fail("config.error.invalid_bool", "name", "PATCHMAN_TRUST_PROXY", "value", rawProxy)
 	}
 	cfg.TrustProxy = tp
+	rawOffline := env("OFFLINE", "false")
+	if cfg.Offline, err = strconv.ParseBool(rawOffline); err != nil {
+		fail("config.error.invalid_bool", "name", "PATCHMAN_OFFLINE", "value", rawOffline)
+	}
 	cfg.OSVURL = strings.TrimRight(env("OSV_URL", DefaultOSVURL), "/")
 	if u, err := url.Parse(cfg.OSVURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		fail("config.error.invalid_url", "name", "PATCHMAN_OSV_URL", "value", cfg.OSVURL)

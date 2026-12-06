@@ -47,6 +47,7 @@ netio.patchman'deki sunucu, güvenlik açığı, güncelleme ve iş verilerini b
 | GET | `/api/v1/eol` | İşletim sistemi ve yazılım destek durumları (`status`: `supported`, `soon`, `eol`, `unknown`; `distro_supported`: dağıtım sürdürüyor) |
 | GET | `/api/v1/hosts/{id}/sbom` | Sunucu paketlerinin yazılım malzeme listesi: `format=cyclonedx` (varsayılan; purl'lü CycloneDX 1.6 JSON, sunucunun çözülmemiş açıkları ve `analysis` içinde inceleme durumları) ya da `format=spdx` (SPDX 2.3 JSON). Denetim kaydına yazılır |
 | GET | `/api/v1/hosts/{id}/containers` | Çalışan konteynerler imaja göre (ajan 1.2.0+, Linux): her imaj için `id`, `os_id`, `os_version_id`, `os_name`, `package_manager`, `package_count`, `ecosystem` (boş: eşleştirilmedi), `error`, `scanned_at`, `vulnerabilities` (önem derecesine göre sayılar ve `known_exploited`), `containers[]` (`id`, `name`, `image`, `runtime`, `first_seen_at`, `last_seen_at`) ve `findings[]` (`cve_id`, `title`, `severity`, `cvss_score`, `known_exploited`, `package`, `installed_version`, `fixed_version`, `first_detected_at`) |
+| GET | `/api/v1/hosts/{id}/applications` | Uygulama bağımlılık dosyaları (ajan 1.3.0+): `searched_at` (ajanın son araması; `null`: henüz yok) ve `files[]`: `path`, `ecosystem` (ör. `npm`, `PyPI`, `Maven`), `kind` (ör. `package-lock.json`, `go-binary`, `java-archive`), `package_count`, `first_seen_at`, `updated_at`, `scanned_at`, `vulnerabilities` (önem derecesine göre sayılar ve `known_exploited`) ve `findings[]` (`cve_id`, `title`, `severity`, `cvss_score`, `known_exploited`, `package`, `installed_version`, `fixed_version`, `first_detected_at`) |
 | GET | `/api/v1/hosts/{id}/score` | Güvenlik puanı (`score`, `band`), toplam kesinti ve ölçüt bazında ayrıntı (`categories`). Puan henüz hesaplanmadıysa `score: null` |
 | GET | `/api/v1/hosts/{id}/health` | Kaynak izleme: kontrollerin ve otomatik sınırların anlık durumu (`checks`: `key`, `name`, `type`, `builtin`, `ok`, `value`, `since`, `checked_at`), başarısız sayısı (`failing`) ve son kaynak ölçümü (`resources`: `cpus`, `cpu_percent` (ölçüm aralığındaki ortalama, ajan 1.0.2+), `load`, `memory_total`, `memory_available`, `swap_total`, `swap_free`, `disks[]` bayt cinsinden; `resources_at`) |
 | GET | `/api/v1/drift` | Standart sapmaları. Süzgeçler: `standard`, `host`, `group`. Her kayıtta kural (`kind`, `subject_type`, `subject`, `expected`), bulunan durum (`found`), `first_seen` ve varsa önerilen güncelleme (`suggested_update`) |
@@ -56,7 +57,7 @@ netio.patchman'deki sunucu, güvenlik açığı, güncelleme ve iş verilerini b
 | GET | `/api/v1/compliance/evidence` | Kanıt deposu, en yeni önce. Süzgeçler: `kind` (`update_job`, `change_job`, `vuln_resolved`, `audit_event`, `drift_detected`, `backup_result`, `inventory_snapshot`, `manual`), `platform` (`linux`, `windows_server`, `windows_10`, `windows_11`, `windows_other`), `q`, `from`, `to` (`YYYY-AA-GG`), `version` (rapor sürümü no) ve `control` (`profil:KONTROL`). Her kayıtta `sha256` ve zincirdeki önceki kaydın `prev_sha256` değeri bulunur. Denetim kayıtları (`audit_event`) yalnızca yönetici anahtarlarına gösterilir |
 | GET | `/metrics` | Prometheus metrikleri |
 
-Sunucu kayıtlarında ayrıca `security_score` (henüz hesaplanmadıysa `null`) ve ajanın bildirdiği yetenekler (`capabilities`: `services`, `health`, `preview`, `rollback`) bulunur.
+Sunucu kayıtlarında ayrıca `security_score` (henüz hesaplanmadıysa `null`) ve ajanın bildirdiği yetenekler (`capabilities`: `services`, `health`, `preview`, `rollback`, `health_monitor`, `signed_update`, `containers`, `apps`) bulunur.
 
 ### İş türleri
 
@@ -207,7 +208,7 @@ groups:
 
 ## Webhook ve kayıt sistemleri
 
-Olayları dış sistemlere iletmek için bildirim kanalları kullanılır (Webhook, Jira, ServiceNow, GLPI, Zabbix, Slack, Teams, Telegram); alanlar, olay listesi ve imza doğrulaması için bkz. [kullanim.md](kullanim.md), “Bildirim kanalları ve entegrasyonlar”. Webhook imzasını doğrulama örneği (Python):
+Olayları dış sistemlere iletmek için bildirim kanalları kullanılır (Webhook, Jira, ServiceNow, GLPI, Zabbix, Syslog/SIEM, Slack, Teams, Telegram); alanlar, olay listesi ve imza doğrulaması için bkz. [kullanim.md](kullanim.md), “Bildirim kanalları ve entegrasyonlar”. Webhook imzasını doğrulama örneği (Python):
 
 ```python
 import hashlib, hmac, time

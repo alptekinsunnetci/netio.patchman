@@ -71,6 +71,7 @@ func main() {
 	emailAddr := fs.String("email", "", boot.T("flag.email"))
 	keyPath := fs.String("key", "", boot.T("flag.signing_key"))
 	distDir := fs.String("dir", "", boot.T("flag.agent_dir"))
+	ecosystems := fs.String("ecosystems", "", boot.T("flag.ecosystems"))
 	_ = fs.Parse(args)
 	if *showVersion {
 		fmt.Printf("%s %s %q (%s)\n", brand.ServerBinary, version.Version, version.CurrentCodename(), brand.Name)
@@ -82,6 +83,12 @@ func main() {
 		os.Exit(agentKey(bundle.Localizer(os.Getenv(brand.EnvPrefix+"LOCALE")), *out))
 	case "agent-sign":
 		os.Exit(agentSign(bundle.Localizer(os.Getenv(brand.EnvPrefix+"LOCALE")), *keyPath, *distDir))
+	case "offline-download":
+		// Runs on a machine with internet access: no configuration, no database.
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := offlineDownload(ctx, bundle.Localizer(os.Getenv(brand.EnvPrefix+"LOCALE")), *out, *ecosystems, offlineSourcesFromEnv())
+		stop()
+		os.Exit(code)
 	}
 
 	cfg, err := config.Load(bundle, os.Getenv)
@@ -212,10 +219,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, bundle *i18n
 		logger.Warn(l.T("log.email.disabled"))
 	}
 	notifier := notify.New(notify.Options{Store: st, L: l, F: formatter, Logger: logger, System: live, Renderer: renderer})
-	// Every stored notification is also forwarded to Slack, Teams, Telegram
-	// and webhook channels.
+	// Every stored notification is also forwarded to the notification
+	// channels; syslog channels can receive the audit log as well.
 	channels := notify.NewDispatcher(notify.DispatcherOptions{Store: st, L: l, System: live, Logger: logger})
 	st.OnNotification(channels.Enqueue)
+	st.OnAudit(channels.EnqueueAudit)
 	go channels.Run(ctx)
 	backups := &backup.Runner{Store: st, Dir: cfg.BackupDir, Zone: formatter.Zone(), L: l, Logger: logger, OnFailure: notifier.BackupFailed}
 
@@ -248,7 +256,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, bundle *i18n
 
 	scan := scanner.New(scanner.Options{
 		Store: st, OSV: scanner.NewOSVClient(sys.OSVURL), System: live, Logger: logger, L: l,
-		AfterScan: notifier.ProcessAlerts, Daily: retention,
+		AfterScan: notifier.ProcessAlerts, Daily: retention, OfflineDir: cfg.OfflineDir(),
 	})
 	// Support calendars: built-in snapshot plus the stored daily downloads.
 	eolSrc := &eol.Source{Store: st, System: live, Logger: logger, L: l}
@@ -517,6 +525,9 @@ func maintenance(ctx context.Context, st *store.Store, n *notify.Notifier, sched
 		}
 		n.SLAOverdue(ctx)
 		n.SelfUpdateFinished(ctx, su)
+		// The management summary is built and mailed in the background; its
+		// period is marked as sent first, so a slow run is not repeated.
+		go n.Summary(ctx, now)
 		// Support calendars: refreshed daily, end-of-life notices checked hourly.
 		if now.Sub(lastEOL) >= time.Hour {
 			lastEOL = now

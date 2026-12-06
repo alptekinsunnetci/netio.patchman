@@ -46,6 +46,7 @@ type systemForm struct {
 	EOLURL          string
 	UpdateEnabled   bool
 	UpdateURL       string
+	Offline         bool
 }
 
 func systemFormFrom(sys settings.System) systemForm {
@@ -58,6 +59,7 @@ func systemFormFrom(sys settings.System) systemForm {
 		EPSSEnabled: sys.EPSSURL != "", EPSSURL: sys.EPSSSourceURL,
 		EOLEnabled: sys.EOLURL != "", EOLURL: sys.EOLSourceURL,
 		UpdateEnabled: sys.UpdateURL != "", UpdateURL: sys.UpdateSourceURL,
+		Offline: sys.Offline,
 	}
 }
 
@@ -95,6 +97,12 @@ func (s *Server) renderSystem(w http.ResponseWriter, r *http.Request, status int
 		d.Data.(map[string]any)["UpdateStatus"] = &st
 	}
 	d.Data.(map[string]any)["SelfUpdate"] = s.selfUpdateView(d)
+	off, err := s.offlineView(r.Context(), env.OfflineDir(), sys.Offline)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	d.Data.(map[string]any)["Offline"] = off
 	d.SelfUpdateInline = true // the page shows the progress itself
 	s.render(w, r, status, "system", d)
 }
@@ -117,6 +125,7 @@ func (s *Server) systemSave(w http.ResponseWriter, r *http.Request) {
 		EPSSEnabled: r.PostFormValue("epss_enabled") == "1", EPSSURL: in("epss_url"),
 		EOLEnabled: r.PostFormValue("eol_enabled") == "1", EOLURL: in("eol_url"),
 		UpdateEnabled: r.PostFormValue("update_enabled") == "1", UpdateURL: in("update_url"),
+		Offline: r.PostFormValue("offline") == "1",
 	}
 	password := r.PostFormValue("smtp_password") // not trimmed
 	clearPassword := r.PostFormValue("smtp_password_clear") == "1"
@@ -218,6 +227,10 @@ func (s *Server) systemSave(w http.ResponseWriter, r *http.Request) {
 		} else {
 			kv[settings.KeyEOLURL] = u
 		}
+	}
+	// Forms from before offline mode keep the stored value.
+	if _, ok := r.PostForm["offline_form"]; ok {
+		kv[settings.KeyOffline] = strconv.FormatBool(f.Offline)
 	}
 	kv[settings.KeyUpdateEnabled] = strconv.FormatBool(f.UpdateEnabled)
 	if u, err := settings.ParseSourceURL(f.UpdateURL); err != nil {

@@ -46,6 +46,9 @@ type Options struct {
 	AfterScan func(ctx context.Context)
 	// Daily runs once a day (retention, offline checks are separate).
 	Daily func(ctx context.Context)
+	// OfflineDir holds the vulnerability data imported in offline mode
+	// (config.Config.OfflineDir).
+	OfflineDir string
 }
 
 // Status is shown on the settings page.
@@ -65,6 +68,11 @@ type Scanner struct {
 	status Status
 	osv    *OSVClient // client for the current System OSV address
 	msrc   *MSRCClient
+
+	// importMu serializes offline imports; offlineFailed remembers archives
+	// that failed to import (name -> size:mtime) until they change.
+	importMu      sync.Mutex
+	offlineFailed map[string]string
 }
 
 // sources returns the OSV client and the KEV feed address (empty when the
@@ -97,7 +105,7 @@ func New(o Options) *Scanner {
 	if o.Workers == 0 {
 		o.Workers = 8
 	}
-	return &Scanner{o: o, trigger: make(chan struct{}, 1)}
+	return &Scanner{o: o, trigger: make(chan struct{}, 1), offlineFailed: map[string]string{}}
 }
 
 // Trigger requests a scan cycle soon.
@@ -162,12 +170,12 @@ func (s *Scanner) cycle(ctx context.Context) error {
 				return err
 			}
 		}
-		if _, kev := s.sources(); kev != "" && cfg.ScanEnabled {
+		if _, kev := s.sources(); kev != "" && cfg.ScanEnabled && !s.offline() {
 			if err := s.RefreshKEV(ctx); err != nil {
 				s.o.Logger.Warn(s.o.L.T("log.scan.kev_failed"), slog.String("error", err.Error()))
 			}
 		}
-		if s.epssURL() != "" && cfg.ScanEnabled {
+		if s.epssURL() != "" && cfg.ScanEnabled && !s.offline() {
 			if err := s.RefreshEPSS(ctx); err != nil {
 				s.o.Logger.Warn(s.o.L.T("log.scan.epss_failed"), slog.String("error", err.Error()))
 			}
@@ -175,6 +183,11 @@ func (s *Scanner) cycle(ctx context.Context) error {
 	}
 	if !cfg.ScanEnabled {
 		return nil
+	}
+	if s.offline() {
+		if _, err := s.ImportOffline(ctx); err != nil {
+			return err
+		}
 	}
 
 	scanned := 0
@@ -213,6 +226,9 @@ func (s *Scanner) ScanHost(ctx context.Context, hostID int64) error {
 	st := s.o.Store
 	host, err := st.HostByID(ctx, hostID)
 	if err != nil {
+		return err
+	}
+	if err := s.scanApps(ctx, host); err != nil {
 		return err
 	}
 	if host.OSID == protocol.OSWindows {
@@ -284,6 +300,43 @@ func (s *Scanner) scanContainers(ctx context.Context, host store.Host) error {
 	return nil
 }
 
+// scanApps matches the packages of the host's application files (lock
+// files, manifests, binaries), each in its own OSV ecosystem, and replaces
+// their findings.
+func (s *Scanner) scanApps(ctx context.Context, host store.Host) error {
+	apps, err := s.o.Store.AppsForScan(ctx, host.ID)
+	if err != nil || len(apps) == 0 {
+		return err
+	}
+	total := 0
+	for _, a := range apps {
+		var list []store.DetectedFinding
+		if protocol.ValidAppEcosystem(a.Ecosystem) && len(a.Packages) > 0 {
+			pkgs := make([]protocol.Package, 0, len(a.Packages))
+			for _, p := range a.Packages {
+				name := p.Name
+				if a.Ecosystem == protocol.EcoPyPI {
+					name = NormalizePyPI(name)
+				}
+				pkgs = append(pkgs, protocol.Package{Name: name, Version: p.Version})
+			}
+			detected, _, _, err := s.match(ctx, Target{Ecosystems: []string{a.Ecosystem}}, pkgs, nil)
+			if err != nil {
+				return err
+			}
+			for _, d := range detected {
+				list = append(list, d)
+			}
+		}
+		if err := s.o.Store.SaveAppFindings(ctx, host.ID, a.Path, list); err != nil {
+			return err
+		}
+		total += len(list)
+	}
+	s.o.Logger.Info(s.o.L.T("log.scan.apps_done"), slog.String("hostname", host.Hostname), slog.Int("files", len(apps)), slog.Int("findings", total))
+	return nil
+}
+
 // match queries OSV for the packages (cached), stores vulnerability details
 // and advisories, and returns the findings keyed by (CVE, queried package),
 // with the number of package queries and OSV requests. CVEs in livepatch
@@ -320,8 +373,7 @@ func (s *Scanner) match(ctx context.Context, target Target, pkgs []protocol.Pack
 		}
 	}
 	if len(stale) > 0 {
-		osv, _ := s.sources()
-		res, err := osv.QueryBatch(ctx, stale)
+		res, err := s.osvSource().QueryBatch(ctx, stale)
 		if err != nil {
 			return nil, 0, 0, err
 		}
@@ -361,7 +413,7 @@ func (s *Scanner) match(ctx context.Context, target Target, pkgs []protocol.Pack
 			if !ok || rec.Withdrawn != "" {
 				continue
 			}
-			fixed := rec.FixedVersion(k.Ecosystem, k.Name)
+			fixed := rec.FixedVersionFor(k.Ecosystem, k.Name, k.Version)
 			hint := rec.SeverityHints(k.Ecosystem, k.Name)
 			if rec.IsAdvisory() {
 				advisories[rec.ID] = rec
@@ -469,7 +521,7 @@ func (s *Scanner) loadRecords(ctx context.Context, want map[string]string, maxAg
 		data []byte
 		err  error
 	}
-	osv, _ := s.sources()
+	osv := s.osvSource()
 	jobs := make(chan string)
 	results := make(chan result)
 	var wg sync.WaitGroup
@@ -548,6 +600,11 @@ func (s *Scanner) RefreshKEV(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("kev: HTTP %d", resp.StatusCode)
 	}
+	return s.loadKEV(ctx, resp.Body)
+}
+
+// loadKEV replaces the stored catalog with a KEV JSON document.
+func (s *Scanner) loadKEV(ctx context.Context, r io.Reader) error {
 	var doc struct {
 		Vulnerabilities []struct {
 			CVEID      string `json:"cveID"`
@@ -556,7 +613,7 @@ func (s *Scanner) RefreshKEV(ctx context.Context) error {
 			Ransomware string `json:"knownRansomwareCampaignUse"`
 		} `json:"vulnerabilities"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&doc); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r, 64<<20)).Decode(&doc); err != nil {
 		return fmt.Errorf("kev: %w", err)
 	}
 	if len(doc.Vulnerabilities) == 0 {

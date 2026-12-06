@@ -41,13 +41,14 @@ const (
 	KeyEOLURL          = "sources.eol_url"
 	KeyUpdateEnabled   = "updates.check_enabled"
 	KeyUpdateURL       = "updates.check_url"
+	KeyOffline         = "sources.offline"
 )
 
 // SystemKeys lists every server configuration key.
 var SystemKeys = []string{
 	KeyBaseURL, KeyTrustProxy, KeyTimezone, KeyLogLevel, KeySMTPHost, KeySMTPPort, KeySMTPUsername, KeySMTPPassword,
 	KeySMTPFromName, KeySMTPFromAddress, KeyOSVURL, KeyKEVEnabled, KeyKEVURL, KeyMSRCEnabled, KeyMSRCURL, KeyEPSSEnabled, KeyEPSSURL,
-	KeyEOLEnabled, KeyEOLURL, KeyUpdateEnabled, KeyUpdateURL,
+	KeyEOLEnabled, KeyEOLURL, KeyUpdateEnabled, KeyUpdateURL, KeyOffline,
 }
 
 // LogLevels are the selectable log levels.
@@ -81,6 +82,9 @@ type System struct {
 	// new-version check is disabled. UpdateSourceURL is kept while it is off.
 	UpdateURL       string
 	UpdateSourceURL string
+	// Offline matches against imported vulnerability data only: no OSV,
+	// KEV, EPSS, MSRC or endoflife.date requests (air-gapped installs).
+	Offline bool
 }
 
 // BaseURLString returns the base URL without a trailing slash.
@@ -100,6 +104,7 @@ func SystemFromEnv(c config.Config) System {
 		BaseURL: c.BaseURL, TrustProxy: c.TrustProxy, Timezone: c.TimezoneName, Location: c.Timezone,
 		LogLevel: c.LogLevel, SMTP: c.SMTP, OSVURL: c.OSVURL, KEVURL: c.KEVURL, KEVSourceURL: c.KEVURL,
 		MSRCURL: c.MSRCURL, MSRCSourceURL: c.MSRCURL, EPSSURL: c.EPSSURL, EPSSSourceURL: c.EPSSURL, EOLURL: c.EOLURL, EOLSourceURL: c.EOLURL, UpdateURL: c.UpdateURL, UpdateSourceURL: c.UpdateURL,
+		Offline: c.Offline,
 	}
 	if sys.KEVSourceURL == "" {
 		sys.KEVSourceURL = config.DefaultKEVURL
@@ -172,6 +177,11 @@ func SystemFrom(raw map[string]string, c config.Config) System {
 			sys.SMTP.From.Address = ""
 		} else if a, err := mail.ParseAddress(v); err == nil {
 			sys.SMTP.From.Address = a.Address
+		}
+	}
+	if v, ok := raw[KeyOffline]; ok {
+		if b, err := strconv.ParseBool(v); err == nil {
+			sys.Offline = b
 		}
 	}
 	if v, ok := raw[KeyOSVURL]; ok {

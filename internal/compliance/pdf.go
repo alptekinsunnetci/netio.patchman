@@ -1,7 +1,6 @@
 package compliance
 
 import (
-	_ "embed"
 	"io"
 	"sort"
 	"strconv"
@@ -10,16 +9,8 @@ import (
 
 	"github.com/go-pdf/fpdf"
 
+	"netio.patchman/internal/pdffont"
 	"netio.patchman/internal/store"
-)
-
-// DejaVu Sans (Bitstream Vera license, fonts/LICENSE) covers Latin,
-// Turkish and Cyrillic; it is embedded so PDFs need no system fonts.
-var (
-	//go:embed fonts/DejaVuSans.ttf
-	fontRegular []byte
-	//go:embed fonts/DejaVuSans-Bold.ttf
-	fontBold []byte
 )
 
 // pdfEvidenceRows bounds the evidence list in the PDF (the JSON and CSV
@@ -140,8 +131,7 @@ func WritePDF(w io.Writer, b Bundle, r Renderer) error {
 	l := r.L
 	c := b.Content
 	f := fpdf.New("P", "mm", "A4", "")
-	f.AddUTF8FontFromBytes("dejavu", "", fontRegular)
-	f.AddUTF8FontFromBytes("dejavu", "B", fontBold)
+	pdffont.Register(f)
 	f.SetMargins(pdfMargin, pdfMargin, pdfMargin)
 	f.SetAutoPageBreak(true, 18)
 	f.SetTitle(c.Title, true)

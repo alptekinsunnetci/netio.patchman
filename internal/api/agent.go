@@ -377,6 +377,13 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, hostID int64) {
 			s.o.Logger.Warn(s.o.L.T("log.api.failed"), slog.String("error", err.Error()))
 		}
 	}
+	// Application files are searched less often than reports are sent: a
+	// report without a finished search keeps the stored ones.
+	if rep.Host.Supports(protocol.CapApps) && !rep.AppsScannedAt.IsZero() {
+		if err := s.o.Store.SaveApps(r.Context(), hostID, protocol.CleanApps(rep.Apps), rep.AppsScannedAt); err != nil {
+			s.o.Logger.Warn(s.o.L.T("log.api.failed"), slog.String("error", err.Error()))
+		}
+	}
 	s.o.Logger.Info(s.o.L.T("log.api.report"), slog.Int64("host_id", hostID), slog.String("hostname", rep.Host.Hostname),
 		slog.Int("packages", len(rep.Packages)), slog.Int("updates", len(rep.Updates)))
 	s.o.Scanner.Trigger()

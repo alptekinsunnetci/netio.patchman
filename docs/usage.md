@@ -120,6 +120,27 @@ On Linux servers running Docker or Podman, the agent (1.2.0 or later) lists the 
 - The agent never runs commands inside containers. It reads the files through the container's root file system (`/proc/<pid>/root`, else the overlay directory), refusing symbolic links that lead out of the container. rpm databases are read with the host's `rpm --root`; on a host without `rpm`, RPM-based images are shown as "Not readable".
 - Images without a package database (`scratch`, static binaries) or with an unsupported distribution are listed as inventory only.
 - Turn it off on a server with `PATCHMAN_CONTAINERS=false` in `agent.env`. The API returns everything with `GET /api/v1/hosts/{id}/containers`.
+- **Kubernetes nodes:** on nodes with containerd or CRI-O the agent (1.3.0 or later) finds the pod containers with `crictl`; the runtime is shown as `containerd` or `cri-o`. If `crictl` cannot reach a runtime with its own configuration (`/etc/crictl.yaml`), the known sockets of k3s/RKE2, MicroK8s, containerd and CRI-O are tried. A container already seen through Docker or Podman is not listed twice. `crictl` must be installed on the node.
+
+### Application dependencies
+
+The agent (1.3.0 or later) looks for lock files of language package managers, installed package metadata, Go binaries and Java archives in the application directories. The libraries it finds are matched with OSV, so vulnerabilities in libraries that ship with applications show up next to those in operating system packages.
+
+| Ecosystem | Files read |
+|---|---|
+| npm | `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml` |
+| PyPI | `poetry.lock`, `Pipfile.lock`, `requirements*.txt` (only versions pinned with `==`), `site-packages`/`dist-packages` directories (virtual environments and pip installs under `/usr/local` included) |
+| Composer (Packagist) | `composer.lock`, `vendor/composer/installed.json` |
+| RubyGems | `Gemfile.lock`, `gems.locked` |
+| crates.io | `Cargo.lock` |
+| NuGet | `packages.lock.json`, `*.deps.json` |
+| Go | the module list in binaries built with Go |
+| Maven | `pom.properties` in `.jar`, `.war` and `.ear` archives (nested archives included) |
+
+- The default search directories are `/var/www`, `/srv`, `/opt`, `/home`, `/usr/local/bin`, `/usr/local/lib` and `/usr/local/share` on Linux, `C:\inetpub` and `C:\ProgramData` on Windows. `PATCHMAN_APP_PATHS` in `agent.env` (absolute paths, comma separated) replaces this list; `PATCHMAN_APPS=false` turns the search off.
+- The search runs in the background at most every 6 hours and does not delay check-ins. Its result is kept in the agent's state directory, so a restart does not search again. Files are only read; no package manager or command is run. `node_modules`, `.git`, cache and trash directories are skipped, symbolic links inside the tree are not followed and the search does not cross into another file system (such as a network mount).
+- The **Applications** tab lists the vulnerabilities (severity, CVSS, package, installed and fixed version, file) and the files found (path, ecosystem, type, package count, vulnerabilities).
+- Like container findings, application findings are kept apart from the server's findings: they do not count towards the security score, SLAs, notifications or compliance reports and have no status workflow. They are fixed by upgrading the application's dependencies; netio.patchman does not change application files. The API has `GET /api/v1/hosts/{id}/applications`.
 
 ### Software bill of materials (SBOM)
 
@@ -549,6 +570,8 @@ E-mail notifications are configured on the **Settings** page:
 - **Digest threshold:** if a scan finds many new vulnerabilities (e.g. on a newly added server), one summary is sent instead of an e-mail per vulnerability.
 - **Recipients:** if empty, all active administrators receive the e-mails.
 
+**Management summary:** the **Management summary** option in the **Email notifications** section turns on a weekly or monthly summary e-mail. The weekly summary is sent on Monday at 08:00 and covers the previous week, the monthly one on the 1st at 08:00 and covers the previous month (display time zone). It goes to the same recipients with a PDF report attached: average and lowest security score, open critical and high CVEs, actively exploited (KEV) CVEs, findings past their SLA, findings opened and resolved in the period, mean time to remediate, update job results, server state and the 10 riskiest servers. Values are compared with the daily snapshot at the start of the period. The **Management summary** panel at the bottom of the page sends the summary of the last completed period right away or downloads it as PDF. A summary missed while the server was down is sent within 48 hours, later it is skipped.
+
 The SMTP server used to send e-mail is defined on **Settings → Server configuration**. That page also holds the server address, time zone, log level, the reverse proxy setting and the vulnerability data sources (OSV, CISA KEV). Changes apply without a restart. After saving you can send a test e-mail from the same page.
 
 E-mails are written in the server's default language (`PATCHMAN_LOCALE`). Example subject in English:
@@ -594,6 +617,7 @@ On **Settings → Notification channels** (administrators only) the notification
 | ServiceNow | Instance address (`https://<instance>.service-now.com`), user, password and table (default `incident`). Records are created with the Table API; critical notifications get urgency 1, warnings 2, others 3. |
 | GLPI | REST API root (`…/apirest.php`), the user's API token (user_token) and the API client's App-Token. For every notification a session is opened, a Ticket created and the session closed. |
 | Zabbix (trapper) | Zabbix server or proxy (`address:port`, default port 10051), the host name in Zabbix and the item key (default `netio.patchman.event`). The notification is sent with the Zabbix sender protocol as a JSON value to a text item of type "Zabbix trapper". If Zabbix does not confirm it processed the value, the delivery counts as failed. |
+| Syslog (SIEM) | Syslog server (`address:port`), transport (TLS, TCP or UDP), format (RFC 5424 + JSON or CEF) and optionally a private certificate authority. Details below. |
 
 **Webhook body:** every notification is POSTed as JSON with the fields `product`, `version`, `event_id`, `event` (the event id above, e.g. `update_failed`), `kind`, `level`, `title`, `text`, `link`, `url`, `params`, `created_at`. The headers carry `X-Netio-Patchman-Event` (notification kind) and `X-Netio-Patchman-Timestamp` (Unix seconds). If a signing secret is given:
 
@@ -606,7 +630,19 @@ Click a channel name to open its page. There you change the event filter and see
 
 Addresses, passwords, API tokens and bot tokens are secrets. After saving they are never shown in full and are removed from error messages. To change one, delete the channel and add it again. Channels can be stopped temporarily with **Disable**.
 
+**Syslog (SIEM):** notifications are sent as RFC 5424 syslog messages to Splunk, QRadar, Wazuh, Graylog, Elastic, rsyslog or another SIEM. The transport is **TLS** (recommended, RFC 5425, default port 6514), **TCP** (RFC 6587 octet counting, port 514) or **UDP** (port 514; messages longer than 8000 bytes are cut). With TLS the server certificate is verified; if it is signed by your own certificate authority, add the authority's certificate as PEM. The message body is JSON (`event`, `kind`, `level`, `title`, `text`, `url`, `params`, `time`) or ArcSight CEF; the facility is `local0` and the severity follows the notification level (critical 2, warning 4, info 6). With **Also send the audit log**, every audit record (sign-in, settings change, started job) is sent as well, with the `log audit` facility (13); these deliveries are not kept in the delivery history, a failure is shown on the channel.
+
 **Grafana, Prometheus and Netdata:** these systems pull data from netio.patchman. Prometheus reads `/metrics` (servers, vulnerabilities, updates, security score, EOL, deviations, rolling updates and channel state). Grafana builds dashboards from this Prometheus data. Netdata's Prometheus collector (`go.d/prometheus`) can read the same address. Details and example configurations in [api.en.md](api.en.md).
+
+## Offline mode
+
+On installations without internet access (air-gapped), turn on **Offline mode** on the **Settings → Server configuration** page (or `PATCHMAN_OFFLINE=true`). In this mode the server sends no requests to OSV, CISA KEV, EPSS, Microsoft or endoflife.date; vulnerabilities are matched on the server itself against imported OSV ecosystem archives. The matching rules are the same as online (source packages, RPM versions with epoch, application ecosystems).
+
+1. On a machine with internet access, download the data with the **Download command** shown on the page. The command contains the ecosystems your installation uses (e.g. `-ecosystems "Debian,npm"`).
+2. Copy the contents of the resulting folder into the `offline` folder in the server's data directory.
+3. The server imports new or changed files within a few minutes and rescans all servers; **Import now** starts this without waiting. The **Offline vulnerability data** panel shows the imported files with their record counts and times. Removing an archive from the folder also removes its records.
+
+Refresh the data regularly (for example weekly): results are only as current as the last import. On Windows servers, findings come only from the CVEs Windows Update reports with the updates (the Microsoft Security Update Guide is not queried); end-of-life data comes from the built-in calendar shipped with the release. Commands and folder layout: [installation.md](installation.md#81-offline-mode).
 
 ## Automatic backup
 

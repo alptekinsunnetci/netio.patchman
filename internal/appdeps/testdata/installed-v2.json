@@ -1,0 +1,34 @@
+{
+    "packages": [
+        {
+            "name": "doctrine/inflector",
+            "version": "2.0.8",
+            "version_normalized": "2.0.8.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/doctrine/inflector.git",
+                "reference": "f9301a5b2fb1216b2b08f02ba04dc45423db6bff"
+            },
+            "type": "library",
+            "install-path": "../doctrine/inflector"
+        },
+        {
+            "name": "symfony/http-foundation",
+            "version": "v6.3.7",
+            "version_normalized": "6.3.7.0",
+            "type": "library",
+            "install-path": "../symfony/http-foundation"
+        },
+        {
+            "name": "phpunit/phpunit",
+            "version": "10.4.2",
+            "version_normalized": "10.4.2.0",
+            "type": "library",
+            "install-path": "../phpunit/phpunit"
+        }
+    ],
+    "dev": true,
+    "dev-package-names": [
+        "phpunit/phpunit"
+    ]
+}

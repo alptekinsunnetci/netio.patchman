@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"netio.patchman/internal/drift"
 	"netio.patchman/internal/eol"
@@ -20,6 +21,7 @@ import (
 	"netio.patchman/internal/settings"
 	"netio.patchman/internal/software"
 	"netio.patchman/internal/store"
+	"netio.patchman/internal/summary"
 	"netio.patchman/internal/timeutil"
 	"netio.patchman/internal/vuln"
 )
@@ -678,4 +680,112 @@ func (n *Notifier) DriftDetected(ctx context.Context, hosts []drift.HostDrift) {
 			"hostname": h.Hostname, "count": strconv.Itoa(h.Count), "standards": strings.Join(h.Standards, ", "),
 		}, "/servers/"+strconv.FormatInt(h.HostID, 10)+"?tab=software")
 	}
+}
+
+// keySummarySent stores the end of the last summarized period (unix).
+const keySummarySent = "summary.sent_to"
+
+// Summary sends the weekly or monthly management summary once per period
+// when it ends (display zone). After downtime a period that ended less than
+// two days ago is still sent; older ones are skipped.
+func (n *Notifier) Summary(ctx context.Context, now time.Time) {
+	cfg, err := settings.Load(ctx, n.st)
+	if err != nil || cfg.EmailSummary == summary.Off || !n.emailEnabled(cfg) {
+		return
+	}
+	from, to := summary.Period(cfg.EmailSummary, now, n.f.Location())
+	raw, err := n.st.Settings(ctx)
+	if err != nil {
+		return
+	}
+	if last, _ := strconv.ParseInt(raw[keySummarySent], 10, 64); last >= to.Unix() {
+		return
+	}
+	if err := n.st.SaveSettings(ctx, map[string]string{keySummarySent: strconv.FormatInt(to.Unix(), 10)}); err != nil {
+		return
+	}
+	if now.Sub(to) > 48*time.Hour {
+		return
+	}
+	to2 := n.recipients(ctx, cfg)
+	if len(to2) == 0 {
+		return
+	}
+	m, err := n.summaryMessage(ctx, cfg, cfg.EmailSummary, from, to, to2)
+	if err != nil {
+		n.logger.Warn(n.l.T("log.summary.failed"), slog.String("error", err.Error()))
+		return
+	}
+	n.send(ctx, m)
+}
+
+// SendSummary sends the summary of the latest weekly or monthly period now
+// (settings page), to the notification recipients.
+func (n *Notifier) SendSummary(ctx context.Context, kind string) error {
+	sender, fromAddr := n.mailer()
+	if sender == nil {
+		return ErrEmailDisabled
+	}
+	cfg, err := settings.Load(ctx, n.st)
+	if err != nil {
+		return err
+	}
+	to := n.recipients(ctx, cfg)
+	if len(to) == 0 {
+		return ErrNoRecipients
+	}
+	from, end := summary.Period(kind, timeutil.Now(), n.f.Location())
+	m, err := n.summaryMessage(ctx, cfg, kind, from, end, to)
+	if err != nil {
+		return err
+	}
+	if fromAddr.Address != "" {
+		m.From = fromAddr
+	}
+	return sender.Send(m)
+}
+
+// ErrNoRecipients is returned when no address can receive a summary.
+var ErrNoRecipients = errors.New("notify: no recipients")
+
+// summaryMessage renders the summary email with the PDF attached.
+func (n *Notifier) summaryMessage(ctx context.Context, cfg settings.Values, kind string, from, to time.Time, rcpt []mail.Address) (email.Message, error) {
+	r, err := summary.Build(ctx, n.st, kind, from, to, cfg.SLA(), cfg.OfflineAfter())
+	if err != nil {
+		return email.Message{}, err
+	}
+	t := summary.Text{L: n.l, F: n.f}
+	pdf, err := t.PDF(r)
+	if err != nil {
+		return email.Message{}, err
+	}
+	rows := []email.NoticeRow{}
+	for _, sec := range t.Sections(r) {
+		rows = append(rows, email.NoticeRow{Label: sec.Title, Section: true})
+		for _, ln := range sec.Lines {
+			v := ln.Now
+			if ln.Start != "" {
+				v = n.l.T("summary.value_change", "now", ln.Now, "start", ln.Start, "change", ln.Change)
+			}
+			rows = append(rows, email.NoticeRow{Label: ln.Label, Value: v})
+		}
+	}
+	if len(r.TopHosts) > 0 {
+		rows = append(rows, email.NoticeRow{Label: n.l.T("summary.section.hosts"), Section: true})
+		for i, h := range r.TopHosts {
+			if i == 5 {
+				break
+			}
+			c := t.HostLine(h)
+			rows = append(rows, email.NoticeRow{Label: h.Hostname, Value: n.l.T("summary.host_value", "score", c[1], "critical", c[2], "high", c[3], "updates", c[4])})
+		}
+	}
+	return n.renderer.Notice(email.Notice{
+		Subject: n.l.T("summary.subject", "title", t.Title(kind), "period", t.PeriodText(r)),
+		Heading: t.Title(kind),
+		Body:    n.l.T("summary.body", "period", t.PeriodText(r)),
+		Rows:    rows,
+		LinkURL: n.baseURL() + "/", LinkText: n.l.T("email.vuln.dashboard_link"),
+		Attachments: []email.Attachment{{Name: t.FileName(r), Type: "application/pdf", Data: pdf}},
+	}, rcpt)
 }

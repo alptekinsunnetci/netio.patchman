@@ -2,6 +2,7 @@ package web
 
 import (
 	"errors"
+	"mime"
 	"net/http"
 	"net/mail"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"netio.patchman/internal/schedule"
 	"netio.patchman/internal/settings"
 	"netio.patchman/internal/store"
+	"netio.patchman/internal/summary"
 	"netio.patchman/internal/timeutil"
 	"netio.patchman/internal/vuln"
 )
@@ -490,7 +492,8 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	d.Data = map[string]any{
 		"Cfg": cfg, "Recipients": strings.Join(cfg.EmailRecipients, "\n"), "EmailConfigured": s.o.Notifier.EmailConfigured(),
 		"Scan": s.o.Scanner.Status(), "KEVCount": kevCount, "Backup": s.backupData(cfg),
-		"Severities": []vuln.Severity{vuln.SeverityCritical, vuln.SeverityHigh, vuln.SeverityMedium, vuln.SeverityLow},
+		"Severities":   []vuln.Severity{vuln.SeverityCritical, vuln.SeverityHigh, vuln.SeverityMedium, vuln.SeverityLow},
+		"SummaryKinds": summary.Kinds,
 	}
 	s.render(w, r, http.StatusOK, "settings", d)
 }
@@ -511,6 +514,11 @@ func (s *Server) settingsSave(w http.ResponseWriter, r *http.Request) {
 		settings.KeyScanEnabled:       b("scan_enabled"),
 		settings.KeyAgentAutoUpdate:   b("agent_auto_update"),
 		settings.KeyAuthRequireMFA:    b("auth_require_mfa"),
+	}
+	if v, ok := r.PostForm["email_summary"]; ok {
+		if len(v) == 1 && summary.Valid(v[0]) {
+			kv[settings.KeyEmailSummary] = v[0]
+		}
 	}
 	// Forms without the backup section (older pages, tests) keep the stored values.
 	if _, ok := r.PostForm["backup_time"]; ok {
@@ -661,6 +669,58 @@ func (s *Server) settingsTestEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "settings.test_email", to, "")
 	s.redirect(w, r, back, "success", s.l.T("settings.email.test_sent", "to", to))
+}
+
+// summaryKind reads the weekly/monthly choice of the summary forms.
+func summaryKind(r *http.Request) string {
+	if r.FormValue("kind") == summary.Monthly {
+		return summary.Monthly
+	}
+	return summary.Weekly
+}
+
+// settingsSummarySend mails the summary of the latest period now.
+func (s *Server) settingsSummarySend(w http.ResponseWriter, r *http.Request) {
+	kind := summaryKind(r)
+	if err := s.o.Notifier.SendSummary(r.Context(), kind); err != nil {
+		msg := err.Error()
+		switch {
+		case errors.Is(err, notify.ErrEmailDisabled):
+			msg = s.l.T("settings.email.not_configured")
+		case errors.Is(err, notify.ErrNoRecipients):
+			msg = s.l.T("settings.summary.no_recipients")
+		}
+		s.redirect(w, r, "/settings#summary", "error", s.l.T("settings.summary.failed", "error", msg))
+		return
+	}
+	s.audit(r, "summary.send", kind, "")
+	s.redirect(w, r, "/settings#summary", "success", s.l.T("settings.summary.sent"))
+}
+
+// settingsSummaryPDF downloads the summary of the latest period as PDF.
+func (s *Server) settingsSummaryPDF(w http.ResponseWriter, r *http.Request) {
+	cfg, err := settings.Load(r.Context(), s.st)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	kind := summaryKind(r)
+	from, to := summary.Period(kind, timeutil.Now(), s.f.Location())
+	rep, err := summary.Build(r.Context(), s.st, kind, from, to, cfg.SLA(), cfg.OfflineAfter())
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	t := summary.Text{L: s.l, F: s.f}
+	pdf, err := t.PDF(rep)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.audit(r, "summary.download", kind, "")
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": t.FileName(rep)}))
+	_, _ = w.Write(pdf)
 }
 
 func (s *Server) settingsScanNow(w http.ResponseWriter, r *http.Request) {

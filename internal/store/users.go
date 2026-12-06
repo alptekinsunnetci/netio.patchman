@@ -532,11 +532,22 @@ func (s *Store) Audit(ctx context.Context, e AuditEntry) error {
 	if e.UserID != 0 {
 		uid = e.UserID
 	}
+	at := now()
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO audit_log (at, user_id, user_email, action, target, details, ip) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		now(), uid, e.UserEmail, e.Action, truncate(e.Target, 500), truncate(e.Details, 2000), e.IP)
+		at, uid, e.UserEmail, e.Action, truncate(e.Target, 500), truncate(e.Details, 2000), e.IP)
+	if err == nil {
+		if fn := s.auditHook.Load(); fn != nil {
+			e.At, e.Target, e.Details = fromTS(at), truncate(e.Target, 500), truncate(e.Details, 2000)
+			(*fn)(e)
+		}
+	}
 	return err
 }
+
+// OnAudit registers a function called after every audit record (syslog
+// forwarding). It must not block.
+func (s *Store) OnAudit(fn func(AuditEntry)) { s.auditHook.Store(&fn) }
 
 // ListAudit returns audit records, newest first.
 func (s *Store) ListAudit(ctx context.Context, p Page) ([]AuditEntry, int, error) {

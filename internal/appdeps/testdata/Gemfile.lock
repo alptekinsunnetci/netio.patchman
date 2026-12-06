@@ -1,0 +1,48 @@
+GIT
+  remote: https://github.com/example/devise.git
+  revision: 3f1c2a9b8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b
+  branch: main
+  specs:
+    devise (4.9.3)
+      bcrypt (~> 3.0)
+      railties (>= 4.1.0)
+
+PATH
+  remote: engines/billing
+  specs:
+    billing (0.1.0)
+      rails (>= 7.0)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    actionpack (7.0.8)
+      actionview (= 7.0.8)
+      activesupport (= 7.0.8)
+      rack (~> 2.0, >= 2.2.4)
+    activesupport (7.0.8)
+      concurrent-ruby (~> 1.0, >= 1.0.2)
+      i18n (>= 1.6, < 2)
+    bcrypt (3.1.19)
+    nokogiri (1.15.4-x86_64-linux)
+      racc (~> 1.4)
+    nokogiri (1.15.4-arm64-darwin)
+      racc (~> 1.4)
+    rack (2.2.8)
+    sqlite3 (1.6.8-x86_64-linux-gnu)
+
+PLATFORMS
+  arm64-darwin-22
+  x86_64-linux
+
+DEPENDENCIES
+  billing!
+  devise!
+  nokogiri (~> 1.15)
+  rails (~> 7.0.8)
+
+RUBY VERSION
+   ruby 3.2.2p53
+
+BUNDLED WITH
+   2.4.21

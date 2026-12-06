@@ -111,6 +111,9 @@ func (s *Server) channelTarget(c store.Channel) string {
 		return s.l.T("channel.telegram_target", "chat", c.ChatID)
 	case store.ChannelZabbix:
 		return c.URL + " · " + c.Config["host"]
+	case store.ChannelSyslog:
+		addr, _ := notify.SyslogAddress(c.URL, c.Config["transport"])
+		return c.Config["transport"] + "://" + addr + " · " + c.Config["format"]
 	}
 	if u, err := url.Parse(c.URL); err == nil && u.Host != "" {
 		return u.Scheme + "://" + u.Host + "/…"
@@ -131,6 +134,7 @@ func (s *Server) renderChannels(w http.ResponseWriter, r *http.Request, status i
 	d := s.page(r, s.l.T("channels.title"), "settings")
 	d.Error = errMsg
 	d.Data = map[string]any{"Channels": list, "Form": form, "Types": store.ChannelTypes, "Events": notify.Events,
+		"SyslogTransports": notify.SyslogTransports, "SyslogFormats": notify.SyslogFormats,
 		"Levels": []string{store.LevelInfo, store.LevelWarning, store.LevelCritical}, "Dispatcher": s.o.Channels != nil}
 	s.render(w, r, status, "channels", d)
 }
@@ -226,6 +230,30 @@ func (s *Server) parseChannel(r *http.Request) (store.Channel, map[string]string
 		c.ChatID, c.Secret = "", ""
 		cfg("host", 128, true)
 		cfg("key", 255, false)
+	case store.ChannelSyslog:
+		c.URL = strings.TrimSpace(r.PostFormValue("syslog_server"))
+		form["syslog_server"] = c.URL
+		c.ChatID, c.Secret = "", ""
+		transport, format := r.PostFormValue("transport"), r.PostFormValue("format")
+		form["transport"], form["format"] = transport, format
+		if !slices.Contains(notify.SyslogTransports, transport) || !slices.Contains(notify.SyslogFormats, format) {
+			bad = append(bad, s.l.T("validation.invalid_choice"))
+		}
+		if _, ok := notify.SyslogAddress(c.URL, transport); !ok || hasControl(c.URL) {
+			bad = append(bad, s.l.T("channel.error.syslog_server"))
+		}
+		c.Config["transport"], c.Config["format"] = transport, format
+		if r.PostFormValue("audit") == "1" {
+			c.Config["audit"] = "1"
+			form["audit"] = "1"
+		}
+		if pem := strings.TrimSpace(r.PostFormValue("ca_pem")); pem != "" && transport == notify.SyslogTLS {
+			if _, err := notify.ParseCAPEM(pem); err != nil || len(pem) > 16<<10 {
+				bad = append(bad, s.l.T("channel.error.ca_pem"))
+			} else {
+				c.Config["ca_pem"] = pem
+			}
+		}
 	default:
 		bad = append(bad, s.l.T("validation.invalid_choice"))
 	}

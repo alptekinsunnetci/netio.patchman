@@ -120,6 +120,27 @@ Auf Linux-Servern mit Docker oder Podman listet der Agent (1.2.0 oder neuer) die
 - Der Agent führt nie Befehle in Containern aus. Er liest die Dateien über das Root-Dateisystem des Containers (`/proc/<pid>/root`, sonst das Overlay-Verzeichnis) und weist symbolische Links zurück, die aus dem Container herausführen. rpm-Datenbanken werden mit `rpm --root` des Hosts gelesen; auf einem Host ohne `rpm` werden RPM-basierte Images als „Nicht lesbar“ angezeigt.
 - Images ohne Paketdatenbank (`scratch`, statische Binärdateien) oder mit einer nicht unterstützten Distribution werden nur als Inventar aufgeführt.
 - Auf einem Server schalten Sie die Funktion mit `PATCHMAN_CONTAINERS=false` in `agent.env` ab. Die API liefert alles über `GET /api/v1/hosts/{id}/containers`.
+- **Kubernetes-Knoten:** Auf Knoten mit containerd oder CRI-O findet der Agent (1.3.0 oder neuer) die Pod-Container über `crictl`; als Runtime wird `containerd` bzw. `cri-o` angezeigt. Erreicht `crictl` mit seiner eigenen Konfiguration (`/etc/crictl.yaml`) keine Runtime, werden die bekannten Sockets von k3s/RKE2, MicroK8s, containerd und CRI-O versucht. Ein bereits über Docker oder Podman erfasster Container wird nicht doppelt aufgeführt. Auf dem Knoten muss `crictl` installiert sein.
+
+### Anwendungsabhängigkeiten
+
+Der Agent (1.3.0 oder neuer) sucht in den Anwendungsverzeichnissen nach Lock-Dateien von Sprach-Paketmanagern, Metadaten installierter Pakete, Go-Binärdateien und Java-Archiven. Die gefundenen Bibliotheken werden mit OSV abgeglichen; so erscheinen neben den Schwachstellen der Betriebssystempakete auch die der Bibliotheken, die mit Anwendungen ausgeliefert werden.
+
+| Ökosystem | Gelesene Dateien |
+|---|---|
+| npm | `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml` |
+| PyPI | `poetry.lock`, `Pipfile.lock`, `requirements*.txt` (nur mit `==` festgelegte Versionen), `site-packages`-/`dist-packages`-Verzeichnisse (einschließlich virtueller Umgebungen und pip-Installationen unter `/usr/local`) |
+| Composer (Packagist) | `composer.lock`, `vendor/composer/installed.json` |
+| RubyGems | `Gemfile.lock`, `gems.locked` |
+| crates.io | `Cargo.lock` |
+| NuGet | `packages.lock.json`, `*.deps.json` |
+| Go | die Modulliste in mit Go erstellten Binärdateien |
+| Maven | `pom.properties` in `.jar`-, `.war`- und `.ear`-Archiven (einschließlich verschachtelter Archive) |
+
+- Standard-Suchverzeichnisse sind unter Linux `/var/www`, `/srv`, `/opt`, `/home`, `/usr/local/bin`, `/usr/local/lib` und `/usr/local/share`, unter Windows `C:\inetpub` und `C:\ProgramData`. `PATCHMAN_APP_PATHS` in `agent.env` (absolute Pfade, durch Kommas getrennt) ersetzt diese Liste; `PATCHMAN_APPS=false` schaltet die Suche ab.
+- Die Suche läuft im Hintergrund höchstens alle 6 Stunden und verzögert keinen Check-in. Ihr Ergebnis wird im Zustandsverzeichnis des Agenten gespeichert, sodass nach einem Neustart nicht erneut gesucht wird. Dateien werden nur gelesen; es wird weder ein Paketmanager noch ein Befehl ausgeführt. `node_modules`, `.git`, Cache- und Papierkorbverzeichnisse werden übersprungen, symbolische Links innerhalb des Baums werden nicht verfolgt, und die Suche wechselt nicht in ein anderes Dateisystem (etwa einen Netzwerk-Mount).
+- Der Reiter **Anwendungen** listet die Schwachstellen (Schweregrad, CVSS, Paket, installierte und korrigierte Version, Datei) und die gefundenen Dateien (Pfad, Ökosystem, Typ, Paketanzahl, Schwachstellen).
+- Wie Container-Befunde werden Anwendungsbefunde getrennt von Server-Befunden geführt: Sie fließen nicht in den Sicherheitswert, SLAs, Benachrichtigungen oder Compliance-Berichte ein und haben keinen Status-Workflow. Behoben werden sie durch Aktualisieren der Abhängigkeiten der Anwendung; netio.patchman verändert keine Anwendungsdateien. Die API bietet `GET /api/v1/hosts/{id}/applications`.
 
 ### Software-Stückliste (SBOM)
 
@@ -549,6 +570,8 @@ E-Mail-Benachrichtigungen werden auf der Seite **Einstellungen** konfiguriert:
 - **Schwelle für Sammel-E-Mail:** Findet ein Scan viele neue Schwachstellen (z. B. auf einem neu hinzugefügten Server), wird statt einer E-Mail je Schwachstelle eine Zusammenfassung gesendet.
 - **Empfänger:** Ist das Feld leer, erhalten alle aktiven Administratoren die E-Mails.
 
+**Management-Zusammenfassung:** Die Option **Management-Zusammenfassung** im Abschnitt **E-Mail-Benachrichtigungen** aktiviert eine wöchentliche oder monatliche Zusammenfassung per E-Mail. Die wöchentliche wird montags um 08:00 Uhr für die Vorwoche versendet, die monatliche am 1. um 08:00 Uhr für den Vormonat (Anzeigezeitzone). Sie geht an dieselben Empfänger und enthält einen PDF-Bericht im Anhang: durchschnittlicher und niedrigster Sicherheitswert, offene kritische und hohe CVEs, aktiv ausgenutzte CVEs (KEV), Befunde mit überschrittener SLA, im Zeitraum neu aufgetretene und behobene Befunde, mittlere Behebungsdauer, Ergebnisse der Update-Aufträge, Serverzustand und die 10 Server mit dem höchsten Risiko. Die Werte werden mit der Tagesaufnahme zu Beginn des Zeitraums verglichen. Über das Feld **Management-Zusammenfassung** unten auf der Seite lässt sich die Zusammenfassung des letzten abgeschlossenen Zeitraums sofort senden oder als PDF herunterladen. Eine während eines Serverausfalls verpasste Zusammenfassung wird innerhalb von 48 Stunden nachgeholt, danach übersprungen.
+
 Der für den E-Mail-Versand verwendete SMTP-Server wird unter **Einstellungen → Serverkonfiguration** festgelegt. Diese Seite enthält auch die Serveradresse, die Zeitzone, die Protokollstufe, die Reverse-Proxy-Einstellung und die Datenquellen für Schwachstellen (OSV, CISA KEV). Änderungen gelten ohne Neustart. Nach dem Speichern können Sie auf derselben Seite eine Test-E-Mail senden.
 
 E-Mails werden in der Standardsprache des Servers (`PATCHMAN_LOCALE`) verfasst. Beispielbetreff auf Englisch:
@@ -594,6 +617,7 @@ Unter **Einstellungen → Benachrichtigungskanäle** (nur Administratoren) lasse
 | ServiceNow | Instanzadresse (`https://<instance>.service-now.com`), Benutzer, Passwort und Tabelle (Standard `incident`). Datensätze werden mit der Table API angelegt; kritische Benachrichtigungen erhalten die Dringlichkeit 1, Warnungen 2, andere 3. |
 | GLPI | REST-API-Wurzel (`…/apirest.php`), das API-Token des Benutzers (user_token) und das App-Token des API-Clients. Für jede Benachrichtigung wird eine Sitzung geöffnet, ein Ticket angelegt und die Sitzung geschlossen. |
 | Zabbix (Trapper) | Zabbix-Server oder -Proxy (`address:port`, Standardport 10051), der Hostname in Zabbix und der Item-Key (Standard `netio.patchman.event`). Die Benachrichtigung wird mit dem Zabbix-Sender-Protokoll als JSON-Wert an ein Text-Item vom Typ „Zabbix trapper“ gesendet. Bestätigt Zabbix nicht, dass es den Wert verarbeitet hat, gilt die Zustellung als fehlgeschlagen. |
+| Syslog (SIEM) | Syslog-Server (`Adresse:Port`), Transport (TLS, TCP oder UDP), Format (RFC 5424 + JSON oder CEF) und optional eine private Zertifizierungsstelle. Details unten. |
 
 **Webhook-Body:** Jede Benachrichtigung wird als JSON per POST gesendet, mit den Feldern `product`, `version`, `event_id`, `event` (die Ereignis-ID von oben, z. B. `update_failed`), `kind`, `level`, `title`, `text`, `link`, `url`, `params`, `created_at`. Die Header enthalten `X-Netio-Patchman-Event` (Benachrichtigungsart) und `X-Netio-Patchman-Timestamp` (Unix-Sekunden). Ist ein Signaturschlüssel angegeben:
 
@@ -606,7 +630,19 @@ Klicken Sie auf einen Kanalnamen, um seine Seite zu öffnen. Dort ändern Sie de
 
 Adressen, Passwörter, API-Tokens und Bot-Tokens sind Geheimnisse. Nach dem Speichern werden sie nie vollständig angezeigt und aus Fehlermeldungen entfernt. Um eines davon zu ändern, löschen Sie den Kanal und legen ihn neu an. Kanäle lassen sich mit **Deaktivieren** vorübergehend anhalten.
 
+**Syslog (SIEM):** Benachrichtigungen werden als RFC-5424-Syslog-Nachrichten an Splunk, QRadar, Wazuh, Graylog, Elastic, rsyslog oder ein anderes SIEM gesendet. Als Transport dient **TLS** (empfohlen, RFC 5425, Standardport 6514), **TCP** (Octet Counting nach RFC 6587, Port 514) oder **UDP** (Port 514; Nachrichten über 8000 Byte werden gekürzt). Bei TLS wird das Serverzertifikat geprüft; ist es von Ihrer eigenen Zertifizierungsstelle signiert, fügen Sie deren Zertifikat als PEM hinzu. Der Nachrichtentext ist JSON (`event`, `kind`, `level`, `title`, `text`, `url`, `params`, `time`) oder ArcSight CEF; die Facility ist `local0`, der Schweregrad folgt der Stufe der Benachrichtigung (kritisch 2, Warnung 4, Info 6). Mit **Auch das Audit-Protokoll senden** wird zusätzlich jeder Audit-Eintrag (Anmeldung, Einstellungsänderung, gestarteter Auftrag) mit der Facility `log audit` (13) gesendet; diese Zustellungen erscheinen nicht im Zustellverlauf, ein Fehler wird am Kanal angezeigt.
+
 **Grafana, Prometheus und Netdata:** Diese Systeme rufen Daten von netio.patchman ab. Prometheus liest `/metrics` (Server, Schwachstellen, Updates, Sicherheitswert, EOL, Abweichungen, gestaffelte Updates und Kanalstatus). Grafana erstellt aus diesen Prometheus-Daten Dashboards. Der Prometheus-Collector von Netdata (`go.d/prometheus`) kann dieselbe Adresse lesen. Details und Beispielkonfigurationen in [api.en.md](api.en.md) (Englisch).
+
+## Offline-Modus
+
+Bei Installationen ohne Internetzugang (air-gapped) schalten Sie auf der Seite **Einstellungen → Serverkonfiguration** den **Offline-Modus** ein (oder `PATCHMAN_OFFLINE=true`). In diesem Modus sendet der Server keine Anfragen an OSV, CISA KEV, EPSS, Microsoft oder endoflife.date; Schwachstellen werden auf dem Server selbst mit importierten OSV-Ökosystemarchiven abgeglichen. Es gelten dieselben Abgleichsregeln wie online (Quellpakete, RPM-Versionen mit Epoch, Anwendungsökosysteme).
+
+1. Laden Sie die Daten auf einem Rechner mit Internetzugang mit dem auf der Seite angezeigten **Download-Befehl** herunter. Der Befehl enthält die Ökosysteme, die Ihre Installation verwendet (z. B. `-ecosystems "Debian,npm"`).
+2. Kopieren Sie den Inhalt des erzeugten Ordners in den Ordner `offline` im Datenverzeichnis des Servers.
+3. Der Server importiert neue oder geänderte Dateien innerhalb weniger Minuten und scannt alle Server erneut; **Jetzt importieren** startet dies ohne Wartezeit. Das Feld **Offline-Schwachstellendaten** zeigt die importierten Dateien mit Datensatzanzahl und Zeitpunkten. Wird ein Archiv aus dem Ordner entfernt, werden auch seine Datensätze entfernt.
+
+Aktualisieren Sie die Daten regelmäßig (zum Beispiel wöchentlich): Die Ergebnisse sind nur so aktuell wie der letzte Import. Auf Windows-Servern stammen Befunde nur aus den CVEs, die Windows Update zu den Updates meldet (der Microsoft Security Update Guide wird nicht abgefragt); EOL-Daten stammen aus dem mitgelieferten Kalender. Befehle und Ordnerstruktur: [installation.md](installation.md#81-offline-mode) (Englisch).
 
 ## Automatische Sicherung
 

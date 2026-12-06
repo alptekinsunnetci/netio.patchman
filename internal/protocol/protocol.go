@@ -95,8 +95,13 @@ const (
 	// CheckinResponse.UpdateKeys when it has none.
 	CapSignedUpdate = "signed_update"
 	// CapContainers: Report.Containers and Report.ContainerImages list the
-	// running Docker/Podman containers and their images' packages (Linux).
+	// running containers (Docker, Podman, containerd/CRI-O through crictl)
+	// and their images' packages (Linux).
 	CapContainers = "containers"
+	// CapApps: Report.Apps lists application dependency manifests (lock
+	// files, installed package metadata, Go binaries, Java archives) once
+	// the agent finished a scan (Report.AppsScannedAt).
+	CapApps = "apps"
 )
 
 // PreviewSupported reports whether the agent can simulate a package job
@@ -402,6 +407,11 @@ type Report struct {
 	// running containers; agents without the capability send neither.
 	Containers      []Container      `json:"containers,omitempty"`
 	ContainerImages []ContainerImage `json:"container_images,omitempty"`
+	// Apps are the application dependency manifests of the last completed
+	// scan (CapApps); AppsScannedAt is when it finished, zero while the
+	// agent has not finished a scan yet (the server then keeps what it has).
+	Apps          []AppManifest `json:"apps,omitempty"`
+	AppsScannedAt time.Time     `json:"apps_scanned_at,omitzero"`
 }
 
 // Container is a running container.
@@ -410,7 +420,7 @@ type Container struct {
 	Name    string `json:"name"`     // without the leading slash
 	Image   string `json:"image"`    // reference it was started from ("nginx:1.27")
 	ImageID string `json:"image_id"` // "sha256:..."
-	Runtime string `json:"runtime"`  // docker, podman
+	Runtime string `json:"runtime"`  // docker, podman, containerd, cri-o
 }
 
 // ContainerImage is an image of a running container with its operating
@@ -439,9 +449,9 @@ const (
 var (
 	containerIDRE    = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
 	imageIDRE        = regexp.MustCompile(`^(sha256:)?[a-f0-9]{12,64}$`)
-	containerNameRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	containerNameRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./-]{0,252}$`) // CRI: namespace/pod/container
 	imageRefRE       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,254}$`)
-	containerRuntime = map[string]bool{"docker": true, "podman": true}
+	containerRuntime = map[string]bool{"docker": true, "podman": true, "containerd": true, "cri-o": true}
 )
 
 // CleanContainers validates a container report: invalid containers and
@@ -524,6 +534,109 @@ func cleanText(s string, max int) string {
 		}
 	}
 	return s
+}
+
+// App ecosystems are OSV ecosystem names of application dependencies.
+const (
+	EcoNpm       = "npm"
+	EcoPyPI      = "PyPI"
+	EcoPackagist = "Packagist"
+	EcoMaven     = "Maven"
+	EcoGo        = "Go"
+	EcoRubyGems  = "RubyGems"
+	EcoCrates    = "crates.io"
+	EcoNuGet     = "NuGet"
+)
+
+// AppEcosystems lists the application ecosystems agents report.
+var AppEcosystems = []string{EcoNpm, EcoPyPI, EcoPackagist, EcoMaven, EcoGo, EcoRubyGems, EcoCrates, EcoNuGet}
+
+// AppManifest is one application's dependency list found on a host: a lock
+// file, installed package metadata, a Go binary or a Java archive.
+type AppManifest struct {
+	// Path is the absolute path of the file (or directory, for Python
+	// site-packages) the packages were read from.
+	Path string `json:"path"`
+	// Ecosystem is the OSV ecosystem of the packages (AppEcosystems).
+	Ecosystem string `json:"ecosystem"`
+	// Kind names the source format: composer.lock, composer-installed,
+	// package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock,
+	// Pipfile.lock, requirements.txt, python-site-packages, Gemfile.lock,
+	// Cargo.lock, packages.lock.json, deps.json, go-binary, java-archive.
+	Kind     string       `json:"kind"`
+	Packages []AppPackage `json:"packages"`
+}
+
+// AppPackage is a dependency: its name as the ecosystem writes it (Maven
+// "group:artifact", Go module path) and its exact version.
+type AppPackage struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// Limits for application reports.
+const (
+	MaxAppManifests        = 1000
+	MaxAppPackages         = 5000   // per manifest
+	MaxAppPackagesTotal    = 100000 // per report
+	appPathMaxLength       = 1024
+	appPackageNameMaxBytes = 214
+	appVersionMaxBytes     = 128
+)
+
+var (
+	appKinds = map[string]bool{"composer.lock": true, "composer-installed": true, "package-lock.json": true, "yarn.lock": true,
+		"pnpm-lock.yaml": true, "poetry.lock": true, "Pipfile.lock": true, "requirements.txt": true, "python-site-packages": true,
+		"Gemfile.lock": true, "Cargo.lock": true, "packages.lock.json": true, "deps.json": true, "go-binary": true, "java-archive": true}
+	appNameRE    = regexp.MustCompile(`^[A-Za-z0-9@][A-Za-z0-9@._/:+~-]*$`)
+	appVersionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+~!-]*$`)
+)
+
+// ValidAppEcosystem reports whether eco is one of AppEcosystems.
+func ValidAppEcosystem(eco string) bool {
+	for _, e := range AppEcosystems {
+		if e == eco {
+			return true
+		}
+	}
+	return false
+}
+
+// CleanApps validates an application report: manifests with an unknown
+// ecosystem or kind, a relative or overlong path, or a duplicate path are
+// dropped; invalid and duplicate packages are dropped and limits applied.
+func CleanApps(in []AppManifest) []AppManifest {
+	var out []AppManifest
+	seen := map[string]bool{}
+	total := 0
+	for _, m := range in {
+		if len(out) >= MaxAppManifests || total >= MaxAppPackagesTotal {
+			break
+		}
+		m.Path = cleanText(m.Path, appPathMaxLength+1)
+		if m.Path == "" || len(m.Path) > appPathMaxLength || seen[m.Path] || !ValidAppEcosystem(m.Ecosystem) || !appKinds[m.Kind] ||
+			!(strings.HasPrefix(m.Path, "/") || (len(m.Path) > 2 && m.Path[1] == ':')) {
+			continue
+		}
+		seen[m.Path] = true
+		pkgs := make([]AppPackage, 0, min(len(m.Packages), MaxAppPackages))
+		dup := map[AppPackage]bool{}
+		for _, p := range m.Packages {
+			if len(pkgs) >= MaxAppPackages || total+len(pkgs) >= MaxAppPackagesTotal {
+				break
+			}
+			if len(p.Name) > appPackageNameMaxBytes || len(p.Version) > appVersionMaxBytes || !appNameRE.MatchString(p.Name) ||
+				!appVersionRE.MatchString(p.Version) || dup[p] {
+				continue
+			}
+			dup[p] = true
+			pkgs = append(pkgs, p)
+		}
+		m.Packages = pkgs
+		total += len(pkgs)
+		out = append(out, m)
+	}
+	return out
 }
 
 // Product is a probed software install: a catalog id (software.Probed)

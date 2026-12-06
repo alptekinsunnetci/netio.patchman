@@ -117,6 +117,27 @@ Docker veya Podman çalıştıran Linux sunucularda ajan (1.2.0 ve sonrası) ça
 - Ajan konteynerlerin içinde komut çalıştırmaz. Dosyaları konteynerin kök dosya sistemi üzerinden okur (`/proc/<pid>/root`, yoksa overlay dizini) ve konteynerden dışarı çıkan sembolik bağlantıları reddeder. rpm veritabanı sunucudaki `rpm --root` ile okunur; `rpm` kurulu olmayan sunucularda RPM tabanlı imajlar “Okunamadı” olarak görünür.
 - Paket veritabanı olmayan (`scratch`, statik ikili dosyalar) ya da desteklenmeyen dağıtımdaki imajlar yalnızca envanter olarak listelenir.
 - Bir sunucuda kapatmak için `agent.env` dosyasına `PATCHMAN_CONTAINERS=false` yazın. API'de tamamı `GET /api/v1/hosts/{id}/containers` ile alınır.
+- **Kubernetes düğümleri:** containerd veya CRI-O kullanan düğümlerde ajan (1.3.0 ve sonrası) pod konteynerlerini `crictl` ile bulur; çalışma ortamı `containerd` veya `cri-o` olarak gösterilir. `crictl` kendi yapılandırmasıyla (`/etc/crictl.yaml`) bir çalışma ortamına ulaşamazsa k3s/RKE2, MicroK8s, containerd ve CRI-O'nun bilinen soketleri denenir. Docker veya Podman üzerinden zaten görülen bir konteyner ikinci kez listelenmez. Düğümde `crictl` kurulu olmalıdır.
+
+### Uygulama bağımlılıkları
+
+Ajan (1.3.0 ve sonrası) uygulama dizinlerinde dil paket yöneticilerinin kilit dosyalarını, kurulu paket bilgilerini, Go ikili dosyalarını ve Java arşivlerini arar. Bulunan kütüphaneler OSV ile eşleştirilir; böylece işletim sistemi paketlerinin yanında uygulamalarla gelen kütüphanelerdeki açıklar da görülür.
+
+| Ekosistem | Okunan dosyalar |
+|---|---|
+| npm | `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml` |
+| PyPI | `poetry.lock`, `Pipfile.lock`, `requirements*.txt` (yalnızca `==` ile sabitlenen sürümler), `site-packages`/`dist-packages` dizinleri (sanal ortamlar ve `/usr/local` altına pip ile kurulanlar dahil) |
+| Composer (Packagist) | `composer.lock`, `vendor/composer/installed.json` |
+| RubyGems | `Gemfile.lock`, `gems.locked` |
+| crates.io | `Cargo.lock` |
+| NuGet | `packages.lock.json`, `*.deps.json` |
+| Go | Go ile derlenmiş ikili dosyalardaki modül listesi |
+| Maven | `.jar`, `.war` ve `.ear` arşivlerindeki (iç içe arşivler dahil) `pom.properties` |
+
+- Varsayılan arama dizinleri Linux'ta `/var/www`, `/srv`, `/opt`, `/home`, `/usr/local/bin`, `/usr/local/lib` ve `/usr/local/share`; Windows'ta `C:\inetpub` ve `C:\ProgramData`. `agent.env` dosyasındaki `PATCHMAN_APP_PATHS` (virgülle ayrılmış mutlak yollar) bu listenin yerine geçer; `PATCHMAN_APPS=false` aramayı kapatır.
+- Arama arka planda en fazla 6 saatte bir yapılır, check-in'i geciktirmez ve sonucu ajanın durum dizininde saklanır; ajan yeniden başladığında arama tekrarlanmaz. Dosyalar yalnızca okunur, hiçbir paket yöneticisi veya komut çalıştırılmaz. `node_modules`, `.git`, önbellek ve çöp dizinlerine girilmez, dizin ağacındaki sembolik bağlantılar izlenmez ve arama başladığı dosya sisteminden (ör. bir ağ bağlantı noktasına) geçmez.
+- **Uygulamalar** sekmesi açıkları (önem derecesi, CVSS, paket, kurulu ve düzeltilmiş sürüm, dosya) ve bulunan dosyaları (yol, ekosistem, tür, paket sayısı, açıklar) listeler.
+- Uygulama bulguları, konteyner bulguları gibi sunucu bulgularından ayrı tutulur: güvenlik puanına, SLA'lara, bildirimlere ve uyum raporlarına girmez, durum akışı yoktur. Düzeltmesi uygulamanın bağımlılıkları yükseltilerek yapılır; netio.patchman uygulama dosyalarını değiştirmez. API'de `GET /api/v1/hosts/{id}/applications` vardır.
 
 ### Yazılım malzeme listesi (SBOM)
 
@@ -547,6 +568,8 @@ E-posta bildirimleri **Sistem Ayarları** sayfasında yapılandırılır:
 - **Özet e-posta eşiği:** Bir taramada çok sayıda yeni açık bulunursa (örneğin yeni eklenen bir sunucuda) her biri için ayrı e-posta yerine tek bir özet gönderilir.
 - **Alıcılar:** Boş bırakılırsa tüm etkin yöneticilere gönderilir.
 
+**Yönetim özeti:** **E-posta bildirimleri** bölümündeki **Yönetim özeti** seçeneği haftalık veya aylık bir özet e-postasını açar. Haftalık özet pazartesi 08:00'de önceki haftayı, aylık özet ayın 1'inde 08:00'de önceki ayı kapsar (görüntüleme saat dilimi). E-posta aynı alıcılara gider ve ekinde bir PDF raporu taşır: ortalama ve en düşük güvenlik puanı, açık kritik ve yüksek CVE'ler, aktif istismar edilen (KEV) CVE'ler, SLA süresi geçen bulgular, dönemde açılan ve giderilen bulgular, ortalama giderme süresi, güncelleme işlerinin sonuçları, sunucu durumu ve en riskli 10 sunucu. Değerler dönem başındaki günlük görüntüyle karşılaştırılır. Sayfanın altındaki **Yönetim özeti** panelinden son tamamlanan dönemin özeti hemen gönderilebilir veya PDF olarak indirilebilir. Sunucu kapalıyken kaçırılan bir özet 48 saat içinde gönderilir, daha sonra atlanır.
+
 E-postaların gönderileceği SMTP sunucusu **Sistem Ayarları → Sunucu yapılandırması** sayfasında tanımlanır. Bu sayfada ayrıca sunucu adresi, saat dilimi, günlük seviyesi, ters vekil ayarı ve güvenlik açığı veri kaynakları (OSV, CISA KEV) bulunur. Değişiklikler yeniden başlatma gerektirmeden uygulanır. Ayarları kaydettikten sonra aynı sayfadan bir deneme e-postası gönderebilirsiniz.
 
 Örnek e-posta konusu:
@@ -592,6 +615,7 @@ E-postaların gönderileceği SMTP sunucusu **Sistem Ayarları → Sunucu yapıl
 | ServiceNow | Örnek adresi (`https://<ornek>.service-now.com`), kullanıcı, parola ve tablo (varsayılan `incident`). Kayıt Table API ile açılır; kritik bildirimlerin aciliyeti 1, uyarıların 2, diğerlerinin 3 olur. |
 | GLPI | REST API kök adresi (`…/apirest.php`), kullanıcının API anahtarı (user_token) ve API istemcisinin App-Token değeri. Her bildirim için oturum açılır, bir talep (Ticket) oluşturulur ve oturum kapatılır. |
 | Zabbix (trapper) | Zabbix sunucusu veya proxy (`adres:port`, varsayılan port 10051), Zabbix'teki host adı ve öğe anahtarı (varsayılan `netio.patchman.event`). Bildirim, Zabbix sender protokolüyle “Zabbix trapper” türündeki metin öğesine JSON değer olarak gönderilir. Zabbix değeri işlediğini bildirmezse gönderim başarısız sayılır. |
+| Syslog (SIEM) | Syslog sunucusu (`adres:port`), aktarım (TLS, TCP veya UDP), biçim (RFC 5424 + JSON ya da CEF) ve isteğe bağlı olarak özel sertifika yetkilisi. Ayrıntılar aşağıda. |
 
 **Webhook gövdesi:** Her bildirim `product`, `version`, `event_id`, `event` (yukarıdaki olay kimliği, ör. `update_failed`), `kind`, `level`, `title`, `text`, `link`, `url`, `params`, `created_at` alanlarıyla JSON olarak POST edilir. Başlıklar `X-Netio-Patchman-Event` (bildirim türü) ve `X-Netio-Patchman-Timestamp` (Unix saniye) değerlerini taşır. İmza anahtarı girilirse:
 
@@ -604,7 +628,19 @@ Kanal adına tıklandığında kanalın sayfası açılır. Bu sayfada olay süz
 
 Adresler, parolalar, API anahtarları ve bot anahtarları gizli bilgidir. Kaydedildikten sonra tam olarak gösterilmez, hata mesajlarından da çıkarılır. Değiştirmek için kanal silinip yeniden eklenir. Kanallar geçici olarak **Devre dışı bırak** ile durdurulabilir.
 
+**Syslog (SIEM):** Bildirimler RFC 5424 syslog mesajı olarak Splunk, QRadar, Wazuh, Graylog, Elastic, rsyslog veya başka bir SIEM'e gönderilir. Aktarım **TLS** (önerilen, RFC 5425, varsayılan port 6514), **TCP** (RFC 6587 uzunluk önekli çerçeve, port 514) veya **UDP** (port 514; 8000 bayttan uzun mesajlar kısaltılır) olabilir. TLS'de sunucu sertifikası doğrulanır; kendi sertifika yetkilinizle imzalandıysa yetkilinin sertifikasını PEM olarak ekleyin. Mesaj gövdesi JSON (`event`, `kind`, `level`, `title`, `text`, `url`, `params`, `time`) ya da ArcSight CEF biçimindedir; tesis `local0`, önem derecesi bildirimin seviyesinden gelir (kritik 2, uyarı 4, bilgi 6). **Denetim kayıtlarını da gönder** seçilirse her denetim kaydı (oturum açma, ayar değişikliği, başlatılan iş) `log audit` tesisiyle (13) ayrıca gönderilir; bu gönderimler teslimat geçmişine yazılmaz, hata kanalda gösterilir.
+
 **Grafana, Prometheus ve Netdata:** Bu sistemler veriyi netio.patchman'den çeker. Prometheus `/metrics` adresini okur (sunucu, açık, güncelleme, güvenlik puanı, EOL, sapma, kademeli dağıtım ve kanal durumu metrikleri). Grafana bu Prometheus verisinden pano oluşturur. Netdata'nın Prometheus toplayıcısı (`go.d/prometheus`) aynı adresi okuyabilir. Ayrıntılar ve örnek yapılandırmalar için bkz. [api.md](api.md).
+
+## Çevrimdışı mod
+
+İnternete çıkamayan (air-gapped) kurulumlarda **Sistem Ayarları → Sunucu yapılandırması** sayfasındaki **Çevrimdışı mod** seçeneğini açın (ya da `PATCHMAN_OFFLINE=true`). Bu modda sunucu OSV, CISA KEV, EPSS, Microsoft ve endoflife.date'e istek göndermez; açıklar içe aktarılan OSV ekosistem arşivleriyle sunucunun kendisinde eşleştirilir. Eşleştirme kuralları çevrimiçi modla aynıdır (kaynak paket, epoch'lu RPM sürümleri, uygulama ekosistemleri).
+
+1. İnternet erişimi olan bir makinede, sayfadaki **İndirme komutu** ile verileri indirin. Komut, kurulumunuzda kullanılan ekosistemleri içerir (ör. `-ecosystems "Debian,npm"`).
+2. Çıkan klasörün içeriğini sunucunun veri dizinindeki `offline` klasörüne kopyalayın.
+3. Sunucu yeni veya değişen dosyaları birkaç dakika içinde içe aktarır ve tüm sunucuları yeniden tarar; **Şimdi içe aktar** beklemeden başlatır. **Çevrimdışı açık verisi** paneli içe aktarılan dosyaları, kayıt sayılarını ve zamanlarını gösterir. Klasörden silinen bir arşivin kayıtları da kaldırılır.
+
+Veriyi düzenli olarak (örneğin haftada bir) yenileyin: sonuçlar yalnızca son içe aktarılan veri kadar günceldir. Windows sunucularında bulgular yalnızca Windows Update'in güncellemelerle bildirdiği CVE'lerden oluşur (Microsoft Security Update Guide sorgulanmaz); destek bitişi (EOL) bilgisi sürümle gelen yerleşik takvimden alınır. Komutlar ve klasör yapısı için bkz. [kurulum.md](kurulum.md#81-çevrimdışı-mod).
 
 ## Otomatik yedekleme
 

@@ -29,7 +29,12 @@ const maxKBChain = 24
 func (s *Scanner) msrcClient() *MSRCClient {
 	base := s.o.MSRCURL
 	if s.o.System != nil {
-		base = s.o.System.Get().MSRCURL
+		// Offline mode: no Security Update Guide lookups.
+		if sys := s.o.System.Get(); sys.Offline {
+			base = ""
+		} else {
+			base = sys.MSRCURL
+		}
 	}
 	if base == "" {
 		return nil

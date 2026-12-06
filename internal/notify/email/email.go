@@ -9,8 +9,10 @@ import (
 	"bytes"
 	"crypto/tls"
 	"embed"
+	"encoding/base64"
 	"fmt"
 	htmltemplate "html/template"
+	"io"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
@@ -52,6 +54,15 @@ type Message struct {
 	Text    string
 	HTML    string
 	Date    time.Time
+	// Attachments are added after the text and HTML parts.
+	Attachments []Attachment
+}
+
+// Attachment is a file sent with a message.
+type Attachment struct {
+	Name string // file name (may be non-ASCII)
+	Type string // media type, e.g. application/pdf
+	Data []byte
 }
 
 // Renderer renders notification emails for one locale.
@@ -208,11 +219,13 @@ func (r *Renderer) Digest(items []DigestItem, dashboardURL string, to []mail.Add
 	}, nil
 }
 
-// NoticeRow is a label/value pair in a notice email.
+// NoticeRow is a label/value pair in a notice email. A Section row is a
+// sub-heading (Label only) that starts a group of rows.
 type NoticeRow struct {
-	Label string
-	Value string
-	Mono  bool
+	Label   string
+	Value   string
+	Mono    bool
+	Section bool
 }
 
 // Notice is a short informational email (test mail, agent offline, job failed).
@@ -224,6 +237,8 @@ type Notice struct {
 	Output   string // optional preformatted block (job output), verbatim
 	LinkURL  string
 	LinkText string
+	// Attachments are passed on to the message.
+	Attachments []Attachment
 }
 
 // Notice renders a notice email. All strings must already be localized.
@@ -236,10 +251,12 @@ func (r *Renderer) Notice(n Notice, to []mail.Address) (Message, error) {
 	if err := r.text.ExecuteTemplate(&textBuf, "notice.txt", view); err != nil {
 		return Message{}, fmt.Errorf("email: render text: %w", err)
 	}
-	return Message{From: r.from, To: to, Subject: n.Subject, Text: textBuf.String(), HTML: htmlBuf.String(), Date: timeutil.Now()}, nil
+	return Message{From: r.from, To: to, Subject: n.Subject, Text: textBuf.String(), HTML: htmlBuf.String(), Date: timeutil.Now(),
+		Attachments: n.Attachments}, nil
 }
 
-// Bytes encodes the message as a UTF-8 multipart/alternative RFC 5322 message.
+// Bytes encodes the message as a UTF-8 multipart/alternative RFC 5322
+// message, wrapped in multipart/mixed when it has attachments.
 func (m Message) Bytes() ([]byte, error) {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
@@ -265,6 +282,43 @@ func (m Message) Bytes() ([]byte, error) {
 	if err := mw.Close(); err != nil {
 		return nil, err
 	}
+	contentType := `multipart/alternative; boundary="` + mw.Boundary() + `"`
+	if len(m.Attachments) > 0 {
+		var mixed bytes.Buffer
+		xw := multipart.NewWriter(&mixed)
+		w, err := xw.CreatePart(textproto.MIMEHeader{"Content-Type": {contentType}})
+		if err != nil {
+			return nil, err
+		}
+		if _, err := w.Write(body.Bytes()); err != nil {
+			return nil, err
+		}
+		for _, a := range m.Attachments {
+			w, err := xw.CreatePart(textproto.MIMEHeader{
+				"Content-Type":              {mime.FormatMediaType(a.Type, map[string]string{"name": a.Name})},
+				"Content-Disposition":       {mime.FormatMediaType("attachment", map[string]string{"filename": a.Name})},
+				"Content-Transfer-Encoding": {"base64"},
+			})
+			if err != nil {
+				return nil, err
+			}
+			enc := base64.StdEncoding.EncodeToString(a.Data)
+			for len(enc) > 76 {
+				if _, err := io.WriteString(w, enc[:76]+"\r\n"); err != nil {
+					return nil, err
+				}
+				enc = enc[76:]
+			}
+			if _, err := io.WriteString(w, enc+"\r\n"); err != nil {
+				return nil, err
+			}
+		}
+		if err := xw.Close(); err != nil {
+			return nil, err
+		}
+		contentType = `multipart/mixed; boundary="` + xw.Boundary() + `"`
+		body = mixed
+	}
 
 	to := make([]string, len(m.To))
 	for i, a := range m.To {
@@ -278,7 +332,7 @@ func (m Message) Bytes() ([]byte, error) {
 	header("Subject", mime.BEncoding.Encode("UTF-8", m.Subject))
 	header("Date", m.Date.Format(time.RFC1123Z))
 	header("MIME-Version", "1.0")
-	header("Content-Type", `multipart/alternative; boundary="`+mw.Boundary()+`"`)
+	header("Content-Type", contentType)
 	header("X-Mailer", brand.Name+"/"+version.Version)
 	out.WriteString("\r\n")
 	out.Write(body.Bytes())

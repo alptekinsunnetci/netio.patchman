@@ -111,6 +111,14 @@ below). It can also hand agents without signing keys an agent binary of its own,
   (`/proc/<pid>/root` or the overlay directory), opened with `os.Root` so a symbolic link inside a container cannot point
   at a host file. Nothing runs inside containers; rpm databases are read with the host's `rpm --root` (query only).
   Container data is validated and size-limited on the server and kept apart from host findings.
+  On Kubernetes nodes, containerd/CRI-O containers are listed with `crictl ps` and `crictl inspect` (read-only CRI
+  calls) and read the same way.
+- **Application dependencies** (`PATCHMAN_APPS`): a background walk of the application directories
+  (`PATCHMAN_APP_PATHS`) reads lock files, installed package metadata, Go build information and `pom.properties` in
+  Java archives. It only opens files for reading and runs no package manager or other program; it does not follow
+  symbolic links below a root, stays on the root's file system (no network mounts) and is limited in depth, entries,
+  file sizes (64 MiB text, 256 MiB Go binaries, 512 MiB archives) and file count. The result is validated and
+  size-limited on the server (`protocol.CleanApps`) and kept apart from host findings.
 - **Credentials:** the enrollment token is used once to register; afterwards the agent authenticates with its own secret
   (32 random bytes) kept in the state directory (`/var/lib/netio-patchman`, mode 0700; `C:\ProgramData\netio-patchman`
   on Windows). The server stores only its SHA-256 hash. Deleting the host on the server revokes the secret.
@@ -185,6 +193,8 @@ below). It can also hand agents without signing keys an agent binary of its own,
 | SMTP password, channel tokens and webhook secrets | Plain in the database (needed to send); never shown in full in the panel and removed from stored error messages |
 | OIDC client secret, LDAP service account password | Plain in the database (needed to sign in users); never shown in the panel, not written to the audit log |
 | Passkey public keys | Plain (public keys; no private key material reaches the server) |
+| Syslog channel CA certificate | Plain (public certificate, used to verify the SIEM's TLS certificate) |
+| Offline vulnerability data | Public OSV records imported from `<data>/offline`, gzip-compressed in the database |
 | Database password | Generated at first start into the `netio-patchman-db` volume, mounted read-only into the server |
 | Inventory, findings, jobs, audit log, evidence | Database |
 
@@ -193,6 +203,7 @@ below). It can also hand agents without signing keys an agent binary of its own,
   and audited.
 - Retention: resolved findings, finished jobs and notifications follow `retention.days` (default 90); the audit log is
   kept 365 days; compliance evidence has its own retention (default 1095 days, minimum 400).
+- Imported offline vulnerability data is part of the database and therefore of every backup; backups grow by its size.
 - The database URL is never written to logs.
 
 ## 7. Outbound connections
@@ -211,7 +222,15 @@ The server needs no inbound connection from the internet. It makes read-only HTT
 
 Each address can be changed (for example to an internal mirror) or the feature turned off. No inventory or host
 data leaves your network through these requests; OSV queries contain package names and versions only.
-Notifications go only to the channels you configure.
+Notifications go only to the channels you configure. A syslog channel with audit forwarding sends every audit record
+(user, IP address, action, target) to your SIEM: use the TLS transport (the certificate is verified, optionally
+against a private CA) unless the SIEM is on a trusted network segment.
+
+**Offline mode** (`PATCHMAN_OFFLINE`, Server configuration) turns off the requests to OSV, CISA KEV, EPSS, the
+Microsoft Security Update Guide and endoflife.date. Vulnerability data is then read only from the files an operator
+places in `<data>/offline` (OSV ecosystem archives, the KEV catalog, the EPSS file), downloaded on another machine
+with `netio-patchman-server offline-download`. The archives are parsed as data (JSON records inside ZIP files, size
+limits per record); nothing in them is executed. The version check and sign-in are separate settings.
 
 ## 8. Updates of netio.patchman itself
 

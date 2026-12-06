@@ -35,6 +35,8 @@ type Runner struct {
 	// cpuPrev is the CPU counter reading of the previous round (used only
 	// by the round in progress).
 	cpuPrev cpuSample
+	// apps is the application dependency scan (CapApps).
+	apps appState
 }
 
 // RestartRequested reports whether the agent replaced its binary and must be
@@ -91,6 +93,9 @@ func NewRunner(cfg Config, l i18n.Localizer, logger *slog.Logger) (*Runner, erro
 		}
 		r.updater.Keys = keys
 	}
+	if cfg.Apps {
+		r.loadApps()
+	}
 	return r, nil
 }
 
@@ -121,6 +126,9 @@ func (r *Runner) hostInfo() protocol.HostInfo {
 	info.UpdateKeys = r.updater.Keys
 	if r.cfg.Containers && ContainersSupported() {
 		info.Capabilities = append(info.Capabilities, protocol.CapContainers)
+	}
+	if r.cfg.Apps {
+		info.Capabilities = append(info.Capabilities, protocol.CapApps)
 	}
 	return info
 }
@@ -177,6 +185,7 @@ func (r *Runner) sendReport(ctx context.Context) {
 		RestartServices: inv.Services, CollectedAt: timeutil.Now(), Errors: inv.Errors, KernelPatch: inv.KernelPatch, Services: inv.ServiceList, Products: inv.Products,
 		Containers: inv.Containers, ContainerImages: inv.ContainerImages,
 	}
+	rep.Apps, rep.AppsScannedAt = r.appsReport()
 	for _, e := range inv.Errors {
 		r.logger.Warn(r.l.T("log.agent.collect_warning"), slog.String("error", e))
 	}
@@ -246,7 +255,9 @@ func (r *Runner) afterCheckin(ctx context.Context, resp protocol.CheckinResponse
 	r.pinUpdateKeys(resp.UpdateKeys)
 	// Monitoring runs in the background, so it starts before long jobs.
 	r.monitor(ctx, resp.Health)
-	needReport := resp.ReportRequested
+	r.scanApps(ctx)
+	// A finished application walk is reported at once.
+	needReport := resp.ReportRequested || r.apps.fresh.Load()
 	// A reboot and an agent update end the process, so they run after all
 	// other jobs; the agent update last because it exits at once.
 	sort.SliceStable(resp.Jobs, func(i, j int) bool { return jobOrder(resp.Jobs[i].Type) < jobOrder(resp.Jobs[j].Type) })

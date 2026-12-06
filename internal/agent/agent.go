@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"netio.patchman/internal/agentsign"
+	"netio.patchman/internal/appdeps"
 	"netio.patchman/internal/brand"
 	"netio.patchman/internal/i18n"
 	"netio.patchman/internal/protocol"
@@ -37,7 +38,12 @@ type Config struct {
 	// Containers reports running Docker/Podman containers and their
 	// images' packages (Linux, PATCHMAN_CONTAINERS).
 	Containers bool
-	StateDir   string
+	// Apps searches application directories for dependency files
+	// (PATCHMAN_APPS); AppPaths are the directories (PATCHMAN_APP_PATHS,
+	// empty: appdeps.DefaultRoots).
+	Apps     bool
+	AppPaths []string
+	StateDir string
 	// Locale is the language of agent logs and job messages (PATCHMAN_LOCALE).
 	Locale string
 	// UpdateKeys are the release signing keys (PATCHMAN_UPDATE_KEYS, base64
@@ -85,6 +91,8 @@ func LoadConfig(l i18n.Localizer, path string, getenv func(string) string) (Conf
 		RefreshLists:    boolean("REFRESH_PACKAGE_LISTS", true),
 		Winget:          boolean("WINGET", true),
 		Containers:      boolean("CONTAINERS", true),
+		Apps:            boolean("APPS", true),
+		AppPaths:        appdeps.ParseRoots(get("APP_PATHS", "")),
 		StateDir:        get("STATE_DIR", DefaultStateDir),
 		Locale:          get("LOCALE", i18n.DefaultLocale),
 	}

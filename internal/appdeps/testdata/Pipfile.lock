@@ -1,0 +1,42 @@
+{
+    "_meta": {
+        "hash": {
+            "sha256": "5e1a0f8b0f7c2d6b9e4a3c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f"
+        },
+        "pipfile-spec": 6,
+        "requires": {
+            "python_version": "3.11"
+        },
+        "sources": [
+            {
+                "name": "pypi",
+                "url": "https://pypi.org/simple",
+                "verify_ssl": true
+            }
+        ]
+    },
+    "default": {
+        "flask": {
+            "hashes": [
+                "sha256:21128f47e4e3b9d597a3e8521a329bf56909b690fcc3fa3e477725aa81367638"
+            ],
+            "index": "pypi",
+            "markers": "python_version >= '3.8'",
+            "version": "==3.0.0"
+        },
+        "jinja2": {
+            "hashes": [],
+            "version": "==3.1.2"
+        },
+        "my-fork": {
+            "editable": true,
+            "git": "https://github.com/example/my-fork.git",
+            "ref": "8c2a3f1"
+        }
+    },
+    "develop": {
+        "pytest": {
+            "version": "==7.4.2"
+        }
+    }
+}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"netio.patchman/internal/pkgver"
 	"netio.patchman/internal/vuln"
 )
 
@@ -49,6 +50,8 @@ type affected struct {
 		Type   string              `json:"type"`
 		Events []map[string]string `json:"events"`
 	} `json:"ranges,omitempty"`
+	// Versions lists affected versions explicitly (used offline).
+	Versions          []string   `json:"versions,omitempty"`
 	Severity          []severity `json:"severity,omitempty"`
 	EcosystemSpecific *specific  `json:"ecosystem_specific,omitempty"`
 	DatabaseSpecific  *specific  `json:"database_specific,omitempty"`
@@ -175,22 +178,69 @@ func (r Record) AdvisoryURL() string {
 // FixedVersion returns the first "fixed" event for the package in the
 // ecosystem, or "" if no fix is published.
 func (r Record) FixedVersion(ecosystem, name string) string {
+	return r.FixedVersionFor(ecosystem, name, "")
+}
+
+// FixedVersionFor returns the fixed version that applies to installed: the
+// lowest fixed version above it when the ecosystem's version order is known
+// (application packages often have one fix per release line), otherwise
+// the first one listed. Distribution records use ECOSYSTEM ranges, most
+// language ecosystems SEMVER ranges.
+func (r Record) FixedVersionFor(ecosystem, name, installed string) string {
+	var first, best string
 	for _, a := range r.Affected {
-		if a.Package.Ecosystem != ecosystem || a.Package.Name != name {
+		if a.Package.Ecosystem != ecosystem || !SamePackage(ecosystem, a.Package.Name, name) {
 			continue
 		}
 		for _, rg := range a.Ranges {
-			if rg.Type != "ECOSYSTEM" {
+			if rg.Type != "ECOSYSTEM" && rg.Type != "SEMVER" {
 				continue
 			}
 			for _, ev := range rg.Events {
-				if f := ev["fixed"]; f != "" {
-					return f
+				f := ev["fixed"]
+				if f == "" {
+					continue
+				}
+				if first == "" {
+					first = f
+				}
+				if installed == "" {
+					continue
+				}
+				if c, ok := pkgver.CompareEcosystem(ecosystem, f, installed); ok && c > 0 {
+					if best == "" {
+						best = f
+					} else if c, _ := pkgver.CompareEcosystem(ecosystem, f, best); c < 0 {
+						best = f
+					}
 				}
 			}
 		}
 	}
-	return ""
+	if best != "" {
+		return best
+	}
+	return first
+}
+
+// SamePackage compares package names the way the ecosystem does: PyPI
+// names are normalized (PEP 503), NuGet and Packagist names are
+// case-insensitive, all others exact.
+func SamePackage(ecosystem, a, b string) bool {
+	switch ecosystem {
+	case "PyPI":
+		return NormalizePyPI(a) == NormalizePyPI(b)
+	case "NuGet", "Packagist":
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+var pypiSeparators = regexp.MustCompile(`[-_.]+`)
+
+// NormalizePyPI returns the PEP 503 normalized name of a Python package.
+func NormalizePyPI(name string) string {
+	return pypiSeparators.ReplaceAllString(strings.ToLower(name), "-")
 }
 
 // SeverityHint is severity evidence from one record.
@@ -206,7 +256,7 @@ func (r Record) SeverityHints(ecosystem, name string) SeverityHint {
 	var h SeverityHint
 	all := append([]severity{}, r.Severity...)
 	for _, a := range r.Affected {
-		if ecosystem == "" || (a.Package.Ecosystem == ecosystem && a.Package.Name == name) {
+		if ecosystem == "" || (a.Package.Ecosystem == ecosystem && SamePackage(ecosystem, a.Package.Name, name)) {
 			all = append(all, a.Severity...)
 			if q := qualitative(a.EcosystemSpecific.get("urgency")); q != "" && h.Qualitative == "" {
 				h.Qualitative = q

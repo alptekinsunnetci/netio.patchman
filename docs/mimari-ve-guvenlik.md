@@ -113,6 +113,14 @@ bakın). İmza anahtarı olmayan ajanlara root olarak çalışacak kendi ajan do
   sunucudaki bir dosyayı gösteremez. Konteyner içinde hiçbir şey çalıştırılmaz; rpm veritabanı sunucudaki
   `rpm --root` ile (yalnızca sorgu) okunur. Konteyner verisi sunucuda doğrulanır, boyutu sınırlanır ve sunucu
   bulgularından ayrı tutulur.
+  Kubernetes düğümlerinde containerd/CRI-O konteynerleri `crictl ps` ve `crictl inspect` (salt okunur CRI
+  çağrıları) ile listelenir ve aynı biçimde okunur.
+- **Uygulama bağımlılıkları** (`PATCHMAN_APPS`): uygulama dizinlerinde (`PATCHMAN_APP_PATHS`) arka planda yapılan
+  arama kilit dosyalarını, kurulu paket bilgilerini, Go derleme bilgisini ve Java arşivlerindeki `pom.properties`
+  dosyalarını okur. Dosyaları yalnızca okumak için açar, paket yöneticisi ya da başka bir program çalıştırmaz; kökün
+  altındaki sembolik bağlantıları izlemez, kökün dosya sisteminden çıkmaz (ağ bağlantı noktalarına girmez); derinlik,
+  girdi sayısı, dosya boyutu (metin 64 MiB, Go ikilisi 256 MiB, arşiv 512 MiB) ve dosya sayısı sınırlıdır. Sonuç
+  sunucuda doğrulanır, boyutu sınırlanır (`protocol.CleanApps`) ve sunucu bulgularından ayrı tutulur.
 - **Kimlik bilgileri:** kayıt anahtarı yalnızca kayıt için bir kez kullanılır; sonrasında ajan kendi sırrıyla (32 rastgele
   bayt) kimlik doğrular. Sır durum dizininde tutulur (`/var/lib/netio-patchman`, izin 0700; Windows'ta
   `C:\ProgramData\netio-patchman`). Sunucu yalnızca SHA-256 özetini saklar. Sunucu panelden silinince sır geçersiz olur.
@@ -189,6 +197,8 @@ bakın). İmza anahtarı olmayan ajanlara root olarak çalışacak kendi ajan do
 | SMTP parolası, kanal anahtarları ve webhook sırları | Veritabanında düz (gönderim için gerekir); panelde hiçbir zaman tam gösterilmez, kaydedilen hata mesajlarından çıkarılır |
 | OIDC istemci gizli anahtarı, LDAP hizmet hesabı parolası | Veritabanında düz (kullanıcı girişi için gerekir); panelde gösterilmez, denetim kaydına yazılmaz |
 | Geçiş anahtarı açık anahtarları | Düz (açık anahtardır; gizli anahtar sunucuya hiç ulaşmaz) |
+| Syslog kanalının CA sertifikası | Düz (açık sertifikadır; SIEM'in TLS sertifikasını doğrulamak için) |
+| Çevrimdışı açık verisi | `<veri>/offline` klasöründen içe aktarılan, herkese açık OSV kayıtları; veritabanında gzip ile sıkıştırılmış |
 | Veritabanı parolası | İlk açılışta `netio-patchman-db` birimine üretilir, sunucuya salt okunur bağlanır |
 | Envanter, bulgular, işler, denetim kaydı, kanıtlar | Veritabanı |
 
@@ -197,6 +207,7 @@ bakın). İmza anahtarı olmayan ajanlara root olarak çalışacak kendi ajan do
   açıktır ve denetim kaydına yazılır.
 - Saklama süreleri: çözülen bulgular, biten işler ve bildirimler `retention.days` ayarına uyar (varsayılan 90 gün);
   denetim kaydı 365 gün tutulur; uyum kanıtlarının kendi saklama süresi vardır (varsayılan 1095, en az 400 gün).
+- İçe aktarılan çevrimdışı açık verisi veritabanının, dolayısıyla her yedeğin parçasıdır; yedekler bu veri kadar büyür.
 - Veritabanı adresi hiçbir zaman günlüklere yazılmaz.
 
 ## 7. Dışarıya yapılan bağlantılar
@@ -215,7 +226,15 @@ Sunucuya internetten gelen bağlantı gerekmez. Sunucu şu adreslere salt okuma 
 
 Her adres değiştirilebilir (örneğin iç ağdaki bir yansıya) veya özellik kapatılabilir. Bu isteklerle ağınızdan envanter
 ya da sunucu bilgisi çıkmaz; OSV sorguları yalnızca paket adı ve sürümünü içerir. Bildirimler yalnızca tanımladığınız
-kanallara gider.
+kanallara gider. Denetim kayıtlarını da gönderen bir syslog kanalı her denetim kaydını (kullanıcı, IP adresi, işlem,
+hedef) SIEM'inize iletir: SIEM güvenilir bir ağ kesiminde değilse TLS aktarımını kullanın (sertifika doğrulanır,
+istenirse özel bir sertifika yetkilisine göre).
+
+**Çevrimdışı mod** (`PATCHMAN_OFFLINE`, Sunucu yapılandırması) OSV, CISA KEV, EPSS, Microsoft Security Update Guide ve
+endoflife.date isteklerini kapatır. Açık verisi bu durumda yalnızca bir yöneticinin `<veri>/offline` klasörüne koyduğu
+dosyalardan (OSV ekosistem arşivleri, KEV kataloğu, EPSS dosyası) okunur; dosyalar başka bir makinede
+`netio-patchman-server offline-download` ile indirilir. Arşivler veri olarak ayrıştırılır (ZIP içindeki JSON kayıtları,
+kayıt başına boyut sınırı); içlerindeki hiçbir şey çalıştırılmaz. Sürüm denetimi ve oturum açma ayrı ayarlardır.
 
 ## 8. netio.patchman'in kendi güncellemeleri
 

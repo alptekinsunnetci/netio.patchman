@@ -62,6 +62,9 @@
 
   <section class="panel">
     <h2 class="panel__title">{{t "system.sources.title"}}</h2>
+    <input type="hidden" name="offline_form" value="1">
+    <label class="check-label"><input type="checkbox" name="offline" value="1"{{if $f.Offline}} checked{{end}}> {{t "system.offline.enabled"}}</label>
+    <p class="field__hint">{{t "system.offline.hint"}} <a href="#offline">{{t "system.offline.status_link"}}</a></p>
     <label class="field"><span class="field__label">{{t "system.osv_url"}}</span>
       <input class="field__input mono" type="url" name="osv_url" value="{{$f.OSVURL}}" required>
       <span class="field__hint">{{t "system.osv_url_hint"}}</span></label>
@@ -93,6 +96,35 @@
 
   <div><button class="button button--primary" type="submit">{{t "common.save"}}</button></div>
 </form>
+
+{{with $d.Offline}}
+<section class="panel panel--flush" id="offline">
+  <div class="panel__head">
+    <h2 class="panel__title">{{t "system.offline.title"}}</h2>
+    {{if .On}}<form method="post" action="/settings/system/offline/import">{{template "csrf" $root}}<button class="button button--sm" type="submit">{{template "icon" "refresh"}}{{t "system.offline.import_now"}}</button></form>{{end}}
+  </div>
+  <div class="panel__body">
+    <p class="muted">{{t "system.offline.body"}}</p>
+    <dl class="dl">
+      <dt>{{t "system.offline.mode"}}</dt><dd>{{if .On}}<span class="pill pill--online">{{t "system.offline.on"}}</span>{{else}}<span class="pill">{{t "system.offline.off"}}</span>{{end}}</dd>
+      <dt>{{t "system.offline.dir"}}</dt><dd class="mono break">{{.Dir}}</dd>
+      <dt>{{t "system.offline.data"}}</dt><dd>{{t "system.offline.data_value" "records" .Records "packages" .Packages}}</dd>
+      <dt>{{t "system.offline.ecosystems"}}</dt><dd>{{if .Ecosystems}}<span class="mono">{{join .Ecosystems ", "}}</span>{{else}}<span class="muted">{{t "system.offline.ecosystems_none"}}</span>{{end}}</dd>
+      <dt>{{t "system.offline.command"}}</dt><dd><code class="mono break">{{.Command}}</code><div class="cell-sub">{{t "system.offline.command_hint"}}</div></dd>
+    </dl>
+  </div>
+  {{if .Sources}}
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>{{t "system.offline.file"}}</th><th class="num">{{t "system.offline.records"}}</th><th class="num">{{t "backup.size"}}</th><th>{{t "system.offline.file_time"}}</th><th>{{t "system.offline.imported_at"}}</th></tr></thead>
+    <tbody>
+    {{range .Sources}}<tr><td class="mono">{{.Name}}</td><td class="num">{{.Records}}</td><td class="num">{{size .Size}}</td><td>{{datetime .ModifiedAt}}</td><td>{{datetime .ImportedAt}}</td></tr>{{end}}
+    </tbody>
+  </table>
+  </div>
+  {{end}}
+</section>
+{{end}}
 
 {{with $d.UpdateStatus}}
 <section class="panel" id="updates">

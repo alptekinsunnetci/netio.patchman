@@ -159,6 +159,12 @@ func populate(t *testing.T, s *Store) {
 		[]protocol.ContainerImage{{ID: img, OSID: "debian", OSVersionID: "12", OSName: "Debian GNU/Linux 12 (bookworm)", PackageManager: "dpkg",
 			Packages: []protocol.Package{{Name: "libssl3", Version: "3.0.11-1", Arch: "amd64", SourceName: "openssl", SourceVersion: "3.0.11-1"}}}}))
 	must(s.SaveContainerFindings(ctx, hosts[0], img, "Debian:12", []DetectedFinding{{CVEID: "CVE-2026-0001", PackageName: "openssl", InstalledVersion: "3.0.11-1", FixedVersion: "3.0.13-1"}}))
+	must(s.SaveApps(ctx, hosts[0], []protocol.AppManifest{{Path: "/var/www/shop/package-lock.json", Ecosystem: protocol.EcoNpm, Kind: "package-lock.json",
+		Packages: []protocol.AppPackage{{Name: "lodash", Version: "4.17.20"}, {Name: "@babel/core", Version: "7.24.0"}}}}, time.Now()))
+	must(s.SaveAppFindings(ctx, hosts[0], "/var/www/shop/package-lock.json", []DetectedFinding{{CVEID: "CVE-2021-23337", PackageName: "lodash", InstalledVersion: "4.17.20", FixedVersion: "4.17.21"}}))
+	must(s.AddOfflineRecords(ctx, "npm/all.zip", []OfflineRecord{{ID: "GHSA-35jh-r3h4-6jhm", Modified: "2026-11-01T00:00:00Z",
+		Data: []byte(`{"id":"GHSA-35jh-r3h4-6jhm","aliases":["CVE-2021-23337"]}`), Packages: [][2]string{{"npm", "lodash"}}}}))
+	must(s.SaveOfflineSource(ctx, OfflineSource{Name: "npm/all.zip", Size: 1234, ModifiedAt: time.Unix(1_790_000_000, 0), Records: 1}))
 }
 
 func mustSchedule(t *testing.T, s *Store, id int64) Schedule {

@@ -47,6 +47,8 @@ type Store struct {
 	schema string
 	// notifyHook is called after AddNotification (see OnNotification).
 	notifyHook atomic.Pointer[func(Notification)]
+	// auditHook is called after Audit (see OnAudit).
+	auditHook atomic.Pointer[func(AuditEntry)]
 }
 
 // IsPostgresURL reports whether dsn selects PostgreSQL.
