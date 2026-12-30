@@ -3,6 +3,7 @@ package scanner
 import (
 	"archive/zip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -71,8 +72,35 @@ func indexName(ecosystem, name string) string {
 
 type offlineSource struct{ st *store.Store }
 
+// offlineRecord is an imported record as the offline index stores it: the
+// scanner's Record plus each affected package's explicit version list, which
+// only the offline match reads (Record never decodes it). Its Affected
+// shadows Record's, so Record's methods do not see the packages: use it only
+// for Affects and storage; the scanner reads the stored JSON with ParseRecord.
+type offlineRecord struct {
+	Record
+	Affected []offlineAffected `json:"affected,omitempty"`
+}
+
+type offlineAffected struct {
+	affected
+	Versions []string `json:"versions,omitempty"`
+}
+
+func parseOfflineRecord(data []byte) (offlineRecord, error) {
+	var r offlineRecord
+	err := json.Unmarshal(data, &r)
+	for i := range r.Affected {
+		r.Affected[i].compact()
+	}
+	r.DatabaseSpecific = r.DatabaseSpecific.compact()
+	return r, err
+}
+
 // QueryBatch finds the imported records that name each package and keeps
-// those whose ranges include its version.
+// those whose ranges include its version. Each record is read and parsed
+// once and dropped before the next one: kernel packages name thousands of
+// records with long version lists.
 func (o offlineSource) QueryBatch(ctx context.Context, keys []store.OSVQueryKey) ([][]store.OSVRef, error) {
 	byEco := map[string][]string{}
 	seen := map[[2]string]bool{}
@@ -93,24 +121,35 @@ func (o offlineSource) QueryBatch(ctx context.Context, keys []store.OSVQueryKey)
 			ids[[2]string{eco, n}] = l
 		}
 	}
-	recs := map[string]*Record{}
-	out := make([][]store.OSVRef, len(keys))
+	// Record id -> the keys that name it, in first-seen order.
+	var order []string
+	keysOf := map[string][]int{}
 	for i, k := range keys {
 		for _, id := range ids[[2]string{k.Ecosystem, indexName(k.Ecosystem, k.Name)}] {
-			rec, ok := recs[id]
-			if !ok {
-				_, data, err := o.st.OfflineRecord(ctx, id)
-				if err != nil && !errors.Is(err, store.ErrNotFound) {
-					return nil, err
-				}
-				if err == nil {
-					if r, err := ParseRecord(data); err == nil {
-						rec = &r
-					}
-				}
-				recs[id] = rec
+			if _, ok := keysOf[id]; !ok {
+				order = append(order, id)
 			}
-			if rec != nil && rec.Withdrawn == "" && rec.Affects(k.Ecosystem, k.Name, k.Version) {
+			keysOf[id] = append(keysOf[id], i)
+		}
+	}
+	out := make([][]store.OSVRef, len(keys))
+	for _, id := range order {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		_, data, err := o.st.OfflineRecord(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		rec, err := parseOfflineRecord(data)
+		if err != nil || rec.Withdrawn != "" {
+			continue
+		}
+		for _, i := range keysOf[id] {
+			if k := keys[i]; rec.Affects(k.Ecosystem, k.Name, k.Version) {
 				out[i] = append(out[i], store.OSVRef{ID: id, Modified: rec.Modified})
 			}
 		}
@@ -132,7 +171,7 @@ func (o offlineSource) GetRecord(ctx context.Context, id string) ([]byte, error)
 // versions, or inside an ECOSYSTEM or SEMVER range (OSV evaluation: events
 // sorted by version, introduced opens, fixed and last_affected close).
 // Ranges of ecosystems without a known version order are not evaluated.
-func (r Record) Affects(ecosystem, name, version string) bool {
+func (r offlineRecord) Affects(ecosystem, name, version string) bool {
 	for _, a := range r.Affected {
 		if a.Package.Ecosystem != ecosystem || !SamePackage(ecosystem, a.Package.Name, name) {
 			continue
@@ -330,11 +369,11 @@ func (s *Scanner) importArchive(ctx context.Context, path, name string, fi fs.Fi
 		if err != nil {
 			return n, err
 		}
-		rec, err := ParseRecord(data)
+		rec, err := parseOfflineRecord(data)
 		if err != nil || rec.ID == "" {
 			continue
 		}
-		compact, err := rec.Compact()
+		compact, err := compactJSON(rec)
 		if err != nil {
 			continue
 		}

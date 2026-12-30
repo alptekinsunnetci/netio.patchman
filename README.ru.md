@@ -457,6 +457,7 @@ scrape_configs:
 | Агент Windows не регистрируется или не показывает обновления | `Get-Content C:\ProgramData\netio-patchman\agent.log -Tail 50`. Не отключена ли служба Windows Update (`wuauserv`)? Если сервер использует WSUS, одобрены ли там обновления? |
 | На сервере Windows нет CVE | Есть ли у центрального сервера доступ к `api.msrc.microsoft.com`? Включён ли Microsoft Security Update Guide на странице **Конфигурация сервера**? |
 | Сканирование ничего не находит | Есть ли у центрального сервера доступ к `api.osv.dev`? Ищите ошибки OSV в журналах. |
+| Панель отвечает 502, а `docker compose ps` показывает сервер как `Up (unhealthy)` | Обычно закончилась память (`journalctl -k --grep=oom` на хосте). Docker перезапускает только завершившиеся контейнеры, но не "unhealthy": `docker compose restart server`. Обновитесь до 1.3.1 или новее: сканирование серверов Ubuntu расходует гораздо меньше памяти. |
 | Письма не приходят | Отправьте тестовое письмо со страницы **Конфигурация сервера**; ошибка будет показана в панели. |
 
 Подробнее: [docs/usage.ru.md](docs/usage.ru.md) (работа с панелью, на русском); на английском [docs/installation.md](docs/installation.md) (установка и эксплуатация), [docs/usage.md](docs/usage.md) (работа с панелью), [docs/api.en.md](docs/api.en.md) (REST API и Prometheus). Турецкие версии: [kurulum.md](docs/kurulum.md), [kullanim.md](docs/kullanim.md), [api.md](docs/api.md).

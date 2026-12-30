@@ -71,8 +71,12 @@ type Host struct {
 	LastSeenAt      time.Time
 	LastReportAt    time.Time
 	LastScanAt      time.Time
-	ReportErrors    []string
-	Notes           string
+	// ScanFailures counts failed or interrupted scans in a row; the next
+	// attempt waits until ScanRetryAt (store.ScanFailed).
+	ScanFailures int
+	ScanRetryAt  time.Time
+	ReportErrors []string
+	Notes        string
 
 	// Aggregates filled by list/detail queries.
 	PackageCount        int
@@ -101,7 +105,7 @@ const activeStatuses = `('open','in_progress')`
 const hostSelect = `SELECT h.id, h.machine_id, h.hostname, h.fqdn, h.os_id, h.os_version_id, h.os_name, h.os_version,
  h.kernel, h.arch, h.ip_addresses, h.package_manager, h.ecosystem, h.agent_version, h.remote_updates,
  h.reboot_required, h.uptime_seconds, h.enrolled_at, h.last_seen_at, h.last_report_at, h.last_scan_at,
- h.report_errors, h.notes, h.self_update, h.restart_services, h.reboot_required_since, h.virtualization, h.upstream, h.kernel_patch, h.kernel_effective, h.livepatch_cves, h.exclude_packages, h.capabilities, h.update_keys, h.security_score,
+ h.report_errors, h.notes, h.self_update, h.restart_services, h.reboot_required_since, h.virtualization, h.upstream, h.kernel_patch, h.kernel_effective, h.livepatch_cves, h.exclude_packages, h.capabilities, h.update_keys, h.security_score, h.scan_failures, h.scan_retry_at,
  (SELECT COUNT(*) FROM host_packages p WHERE p.host_id = h.id) AS pkg_count,
  (SELECT COUNT(*) FROM host_updates u WHERE u.host_id = h.id) AS upd_count,
  (SELECT COUNT(*) FROM host_updates u WHERE u.host_id = h.id AND u.security = 1) AS sec_count,
@@ -116,10 +120,10 @@ func scanHost(row interface{ Scan(...any) error }) (Host, error) {
 	var h Host
 	var ips, errs, svcs, lpCVEs, caps, keys string
 	var remote, reboot, self int
-	var enrolled, seen, report, scan, rebootSince int64
+	var enrolled, seen, report, scan, rebootSince, scanRetry int64
 	err := row.Scan(&h.ID, &h.MachineID, &h.Hostname, &h.FQDN, &h.OSID, &h.OSVersionID, &h.OSName, &h.OSVersion,
 		&h.Kernel, &h.Arch, &ips, &h.PackageManager, &h.Ecosystem, &h.AgentVersion, &remote,
-		&reboot, &h.UptimeSeconds, &enrolled, &seen, &report, &scan, &errs, &h.Notes, &self, &svcs, &rebootSince, &h.Virtualization, &h.Upstream, &h.KernelPatch, &h.KernelEffective, &lpCVEs, &h.Exclude, &caps, &keys, &h.SecurityScore,
+		&reboot, &h.UptimeSeconds, &enrolled, &seen, &report, &scan, &errs, &h.Notes, &self, &svcs, &rebootSince, &h.Virtualization, &h.Upstream, &h.KernelPatch, &h.KernelEffective, &lpCVEs, &h.Exclude, &caps, &keys, &h.SecurityScore, &h.ScanFailures, &scanRetry,
 		&h.PackageCount, &h.UpdateCount, &h.SecurityUpdateCount,
 		&h.Vulns.Critical, &h.Vulns.High, &h.Vulns.Medium, &h.Vulns.Low, &h.Vulns.Other)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -136,9 +140,13 @@ func scanHost(row interface{ Scan(...any) error }) (Host, error) {
 	_ = json.Unmarshal([]byte(keys), &h.UpdateKeys)
 	h.RemoteUpdates, h.RebootRequired, h.SelfUpdate = remote == 1, reboot == 1, self == 1
 	h.EnrolledAt, h.LastSeenAt, h.LastReportAt, h.LastScanAt = fromTS(enrolled), fromTS(seen), fromTS(report), fromTS(scan)
-	h.RebootRequiredSince = fromTS(rebootSince)
+	h.RebootRequiredSince, h.ScanRetryAt = fromTS(rebootSince), fromTS(scanRetry)
 	return h, nil
 }
+
+// ScanWaiting reports whether the next scan of the host waits for the
+// retry time of its failed scans.
+func (h Host) ScanWaiting() bool { return h.ScanRetryAt.After(time.Now()) }
 
 // IsVirtual reports whether the platform is a virtual machine or container.
 func (h Host) IsVirtual() bool { return h.Virtualization != "" && h.Virtualization != "none" }
@@ -631,7 +639,10 @@ func (s *Store) HostUpdates(ctx context.Context, id int64) ([]protocol.Update, e
 
 // HostsNeedingScan returns IDs of hosts flagged for scanning.
 func (s *Store) HostsNeedingScan(ctx context.Context, limit int) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM hosts WHERE needs_scan = 1 ORDER BY last_scan_at LIMIT ?`, limit)
+	// Hosts whose scans failed come after the others and wait for their
+	// retry time (ScanFailed), so a failing host cannot block the queue.
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM hosts WHERE needs_scan = 1 AND scan_retry_at <= ?
+		ORDER BY scan_failures, last_scan_at, id LIMIT ?`, now(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -653,9 +664,10 @@ func (s *Store) MarkAllForScan(ctx context.Context) error {
 	return err
 }
 
-// MarkForScan flags one host for rescanning.
+// MarkForScan flags one host for rescanning (the rescan button), without
+// waiting for the retry time of failed scans.
 func (s *Store) MarkForScan(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE hosts SET needs_scan = 1 WHERE id = ? AND last_report_at > 0`, id)
+	_, err := s.db.ExecContext(ctx, `UPDATE hosts SET needs_scan = 1, scan_retry_at = 0 WHERE id = ? AND last_report_at > 0`, id)
 	return err
 }
 
@@ -702,7 +714,8 @@ func (s *Store) AgentVersions(ctx context.Context) ([][2]string, error) {
 
 // MarkScanned clears the scan flag.
 func (s *Store) MarkScanned(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE hosts SET needs_scan = 0, last_scan_at = ? WHERE id = ?`, now(), id)
+	_, err := s.db.ExecContext(ctx, `UPDATE hosts SET needs_scan = 0, last_scan_at = ?, scan_started_at = 0, scan_failures = 0, scan_retry_at = 0
+		WHERE id = ?`, now(), id)
 	return err
 }
 

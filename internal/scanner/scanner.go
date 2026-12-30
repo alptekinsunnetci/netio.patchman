@@ -3,14 +3,17 @@
 package scanner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -131,6 +134,7 @@ func (s *Scanner) setErr(err error) {
 
 // Run loops until ctx is cancelled.
 func (s *Scanner) Run(ctx context.Context) {
+	s.recoverInterrupted(ctx)
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	backoffUntil := time.Time{}
@@ -151,6 +155,52 @@ func (s *Scanner) Run(ctx context.Context) {
 			backoffUntil = time.Time{}
 		}
 	}
+}
+
+// recoverInterrupted counts the scans that were running when the server
+// last stopped without finishing them (killed for lack of memory, for
+// example) as failed, so the host that caused it is not scanned first again
+// right after the restart (issue #16).
+func (s *Scanner) recoverInterrupted(ctx context.Context) {
+	list, err := s.o.Store.InterruptedScans(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.o.Logger.Error(s.o.L.T("log.scan.failed"), slog.String("error", err.Error()))
+		}
+		return
+	}
+	for _, a := range list {
+		s.o.Logger.Warn(s.o.L.T("log.scan.interrupted"), slog.String("hostname", a.Hostname),
+			slog.Int("failures", a.Failures), slog.Duration("retry_in", store.ScanBackoff(a.Failures)))
+		_ = s.o.Store.AddNotification(ctx, store.LevelWarning, "scan_interrupted",
+			map[string]string{"hostname": a.Hostname, "failures": strconv.Itoa(a.Failures)}, "/servers/"+strconv.FormatInt(a.HostID, 10))
+	}
+}
+
+// scanOne scans one host from the queue. A failed scan counts against the
+// host (store.ScanFailed), which moves it behind the other hosts and, when
+// it keeps failing, delays its next attempt.
+func (s *Scanner) scanOne(ctx context.Context, id int64) error {
+	st := s.o.Store
+	if err := st.BeginScan(ctx, id); err != nil {
+		return err
+	}
+	err := s.ScanHost(ctx, id)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		// Stopped by a shutdown: not the host's failure.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = st.EndScan(cctx, id)
+		cancel()
+		return err
+	}
+	if a, ferr := st.ScanFailed(ctx, id); ferr == nil {
+		s.o.Logger.Warn(s.o.L.T("log.scan.host_failed"), slog.String("hostname", a.Hostname),
+			slog.Int("failures", a.Failures), slog.Duration("retry_in", store.ScanBackoff(a.Failures)))
+	}
+	return err
 }
 
 func (s *Scanner) cycle(ctx context.Context) error {
@@ -205,7 +255,7 @@ func (s *Scanner) cycle(ctx context.Context) error {
 			s.mu.Lock()
 			s.status.Scanning = true
 			s.mu.Unlock()
-			err := s.ScanHost(ctx, id)
+			err := s.scanOne(ctx, id)
 			s.mu.Lock()
 			s.status.Scanning = false
 			s.status.LastRunAt = timeutil.Now()
@@ -387,49 +437,65 @@ func (s *Scanner) match(ctx context.Context, target Target, pkgs []protocol.Pack
 		}
 	}
 
-	// 2. Records referenced by the results (cached by modified stamp).
+	// 2. Records referenced by the results (cached by modified stamp), read
+	// in batches of recordBatch: an Ubuntu host's kernel packages reference
+	// thousands of records (issue #16). A batch's parsed records are dropped
+	// once its findings are built; only what step 4 needs is kept.
 	want := map[string]string{}
-	for _, list := range refs {
+	keysOf := map[string][]store.OSVQueryKey{}
+	for k, list := range refs {
 		for _, r := range list {
 			want[r.ID] = r.Modified
+			keysOf[r.ID] = append(keysOf[r.ID], k)
 		}
 	}
-	records, err := s.loadRecords(ctx, want, 0)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-
-	// 3. Findings and per-CVE evidence.
 	type evidence struct {
-		distro []Record
+		distro []Record // slim copies (Record.slim)
 		hints  []SeverityHint
+	}
+	type advisory struct {
+		title, url string
+		cves       []string
 	}
 	byCVE := map[string]*evidence{}
 	detected := map[[2]string]store.DetectedFinding{}
-	advisories := map[string]Record{}
-	for k, list := range refs {
-		for _, ref := range list {
-			rec, ok := records[ref.ID]
+	advisories := map[string]advisory{}
+	for chunk := range slices.Chunk(slices.Sorted(maps.Keys(want)), recordBatch) {
+		batch := make(map[string]string, len(chunk))
+		for _, id := range chunk {
+			batch[id] = want[id]
+		}
+		records, err := s.loadRecords(ctx, batch, 0)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		// 3. Findings and per-CVE evidence.
+		for _, id := range chunk {
+			rec, ok := records[id]
 			if !ok || rec.Withdrawn != "" {
 				continue
 			}
-			fixed := rec.FixedVersionFor(k.Ecosystem, k.Name, k.Version)
-			hint := rec.SeverityHints(k.Ecosystem, k.Name)
+			cves := rec.CVEIDs()
 			if rec.IsAdvisory() {
-				advisories[rec.ID] = rec
+				advisories[rec.ID] = advisory{title: rec.Summary, url: rec.AdvisoryURL(), cves: cves}
 			}
-			for _, cve := range rec.CVEIDs() {
-				e := byCVE[cve]
-				if e == nil {
-					e = &evidence{}
-					byCVE[cve] = e
-				}
-				e.distro = append(e.distro, rec)
-				e.hints = append(e.hints, hint)
-				key := [2]string{cve, k.Name}
-				d, exists := detected[key]
-				if !exists || (d.FixedVersion == "" && fixed != "") {
-					detected[key] = store.DetectedFinding{CVEID: cve, PackageName: k.Name, InstalledVersion: k.Version, FixedVersion: fixed, RecordID: rec.ID}
+			slim := rec.slim()
+			for _, k := range keysOf[id] {
+				fixed := rec.FixedVersionFor(k.Ecosystem, k.Name, k.Version)
+				hint := rec.SeverityHints(k.Ecosystem, k.Name)
+				for _, cve := range cves {
+					e := byCVE[cve]
+					if e == nil {
+						e = &evidence{}
+						byCVE[cve] = e
+					}
+					e.distro = append(e.distro, slim)
+					e.hints = append(e.hints, hint)
+					key := [2]string{cve, k.Name}
+					d, exists := detected[key]
+					if !exists || (d.FixedVersion == "" && fixed != "") {
+						detected[key] = store.DetectedFinding{CVEID: cve, PackageName: k.Name, InstalledVersion: k.Version, FixedVersion: fixed, RecordID: rec.ID}
+					}
 				}
 			}
 		}
@@ -443,49 +509,57 @@ func (s *Scanner) match(ctx context.Context, target Target, pkgs []protocol.Pack
 			}
 		}
 	}
-	// 4. Vulnerability details for CVEs that are new or stale.
-	cveIDs := make([]string, 0, len(byCVE))
-	for id := range byCVE {
-		cveIDs = append(cveIDs, id)
-	}
+	// 4. Vulnerability details for CVEs that are new or stale, with the
+	// official CVE records read in batches as well.
+	cveIDs := slices.Sorted(maps.Keys(byCVE))
 	fetchedAt, err := st.VulnFetchedAt(ctx, cveIDs)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	needCVE := map[string]string{}
+	var update []string
 	for _, id := range cveIDs {
 		if t, ok := fetchedAt[id]; !ok || time.Since(t) > s.o.VulnTTL {
+			update = append(update, id)
+		}
+	}
+	for chunk := range slices.Chunk(update, recordBatch) {
+		needCVE := map[string]string{}
+		for _, id := range chunk {
 			if IsCVE(id) {
 				needCVE[id] = ""
 			}
 		}
-	}
-	cveRecords, err := s.loadRecords(ctx, needCVE, s.o.VulnTTL)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	for _, id := range cveIDs {
-		if t, ok := fetchedAt[id]; ok && time.Since(t) <= s.o.VulnTTL {
-			continue
-		}
-		var cveRec *Record
-		if r, ok := cveRecords[id]; ok {
-			cveRec = &r
-		}
-		e := byCVE[id]
-		v := BuildVulnerability(id, cveRec, e.distro, e.hints)
-		if err := st.UpsertVulnerability(ctx, v); err != nil {
+		cveRecords, err := s.loadRecords(ctx, needCVE, s.o.VulnTTL)
+		if err != nil {
 			return nil, 0, 0, err
 		}
+		for _, id := range chunk {
+			var cveRec *Record
+			if r, ok := cveRecords[id]; ok {
+				cveRec = &r
+			}
+			e := byCVE[id]
+			v := BuildVulnerability(id, cveRec, e.distro, e.hints)
+			if err := st.UpsertVulnerability(ctx, v); err != nil {
+				return nil, 0, 0, err
+			}
+		}
 	}
-	for _, rec := range advisories {
-		if err := st.UpsertAdvisory(ctx, vuln.Advisory{ID: rec.ID, Title: rec.Summary, URL: rec.AdvisoryURL()}, "osv", rec.CVEIDs()); err != nil {
+	for _, id := range slices.Sorted(maps.Keys(advisories)) {
+		a := advisories[id]
+		if err := st.UpsertAdvisory(ctx, vuln.Advisory{ID: id, Title: a.title, URL: a.url}, "osv", a.cves); err != nil {
 			return nil, 0, 0, err
 		}
 	}
 
 	return detected, len(keys), len(stale), nil
 }
+
+// recordBatch is how many OSV records match keeps parsed at a time.
+const recordBatch = 200
+
+// versionsKey marks a cached record that still has version lists.
+var versionsKey = []byte(`"versions":`)
 
 // loadRecords returns parsed records for ids. A cached record is reused when
 // its modified stamp matches (want[id] != "") or, for maxAge > 0, when it was
@@ -499,6 +573,15 @@ func (s *Scanner) loadRecords(ctx context.Context, want map[string]string, maxAg
 			fresh := (modified != "" && cm == modified) || (maxAge > 0 && time.Since(fetched) < maxAge)
 			if fresh {
 				if rec, err := ParseRecord(data); err == nil {
+					if bytes.Contains(data, versionsKey) {
+						// Cached by 1.3.0 with the version lists: store it
+						// again without them (the fetch time stays).
+						if c, err := rec.Compact(); err == nil {
+							if err := s.o.Store.ReplaceOSVRecordData(ctx, id, c); err != nil {
+								return nil, err
+							}
+						}
+					}
 					out[id] = rec
 					continue
 				}

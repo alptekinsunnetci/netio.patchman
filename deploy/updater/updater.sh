@@ -13,6 +13,14 @@ set -u
 REPO=/repo
 DIR=/data/update
 COMPOSE="docker compose --project-directory $REPO -f $REPO/docker-compose.yml"
+# Yerel ek ayarlar (ör. yedek dizini, bellek sınırı) "docker compose" ile
+# aynı şekilde uygulanır; aksi halde sunucu onlarsız yeniden oluşturulurdu.
+for f in docker-compose.override.yml docker-compose.override.yaml; do
+	if [ -f "$REPO/$f" ]; then
+		COMPOSE="$COMPOSE -f $REPO/$f"
+		break
+	fi
+done
 
 mkdir -p "$DIR"
 chmod 0755 "$DIR"

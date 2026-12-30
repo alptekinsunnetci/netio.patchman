@@ -185,6 +185,8 @@ Sunucuda birden fazla çekirdek kuruluysa yalnızca **çalışan çekirdek** (`u
 
 Ubuntu'da çekirdek açıkları `linux` kaynak paketi altında gösterilir ve sayıları binlerle ifade edilebilir; bu, Ubuntu güvenlik verisinin yapısından kaynaklanır. İlk tarama bu nedenle birkaç dakika sürebilir; sonraki taramalar önbellekten yapılır.
 
+Bir sunucunun taraması başarısız olursa (ör. OSV hatası) ya da merkezi sunucu tarama sırasında durursa (ör. bellek yetersizliği), o sunucu tarama kuyruğunda diğerlerinin arkasına alınır; hata tekrarlarsa sonraki deneme 10 dakikadan başlayıp 6 saate kadar uzayan bir süre bekler. Böylece tek bir sunucu diğerlerinin taranmasını engelleyemez ve merkezi sunucu her yeniden başlatmada aynı taramaya takılmaz. Sunucu sayfasındaki **Son Tarama** kartı art arda başarısız tarama sayısını ve sonraki deneme zamanını gösterir; **Yeniden tara** beklemeden kuyruğa alır. Yarıda kalan tarama için ayrıca bildirim gönderilir; başarılı bir tarama sayacı sıfırlar.
+
 **Düzeltmeyi uygula** düğmesi, düzeltilmiş sürümün depoda hazır olduğu tüm etkilenen sunucularda ilgili paketleri günceller. Debian, Ubuntu ve Alpine'de açıklar kaynak paket adıyla gösterilir (örneğin `openssl`); netio.patchman bu kaynaktan derlenen ikili paketleri (`libssl3`, `openssl`) otomatik olarak belirler.
 
 ### Çözüm durumları

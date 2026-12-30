@@ -15,6 +15,7 @@ Bu belge, netio.patchman sunucusunun üretim ortamına kurulmasını, ajanların
 | 500 üzeri | 4 çekirdek | 4 GB | 40 GB |
 
 - Docker Engine 24+ ve Docker Compose v2.24+ ya da doğrudan çalıştırma için herhangi bir Linux dağıtımı. Tablodaki değerler PostgreSQL konteynerini de kapsar.
+- Tarama bir sunucunun OSV kayıtlarını 200'lük partiler hâlinde işler; binlerce çekirdek açığı bulunan Ubuntu sunucuları da tablodaki bellekle taranır (1.3.0 bu sunucularda 1,5 GB'tan fazla bellek kullanabiliyordu, 1.3.1 ile düzeltildi).
 - Ajanların erişebileceği bir alan adı ve TLS sertifikası (önerilir).
 - Güvenlik açığı verileri için `api.osv.dev` ve `www.cisa.gov` adreslerine, Windows sunucuları varsa `api.msrc.microsoft.com` adresine HTTPS (443) erişimi. Erişim yoksa bkz. [Bölüm 8](#8-internet-erişimi-olmayan-ortamlar).
 
@@ -600,6 +601,8 @@ REST API ve Prometheus metrikleri için bkz. [api.md](api.md). Anahtarlar **Prof
 | Windows sunucusunda CVE yok | Merkezi sunucunun `api.msrc.microsoft.com` erişimini ve **Sunucu yapılandırması** sayfasındaki Microsoft Security Update Guide ayarını kontrol edin. |
 | Ajan "Çevrimdışı" | Ajan hizmetini, sunucuya HTTPS erişimini ve saat eşitlemesini kontrol edin. |
 | Güvenlik açığı bulunmuyor | **Sistem Ayarları → Tarama durumu** bölümünde son hatayı kontrol edin. Dağıtımın desteklendiğini doğrulayın. |
+| Panel 502 veriyor, `docker compose ps` sunucuyu `Up (unhealthy)` gösteriyor | Çoğunlukla bellek yetmemiştir: konağın çekirdek günlüğünde OOM kaydı arayın (`journalctl -k --grep=oom`; LXC'de konak tarafında). Docker yalnızca kapanan konteyneri yeniden başlatır, "unhealthy" olanı başlatmaz: `docker compose restart server`. 1.3.1 ile Ubuntu sunucularının taraması çok daha az bellek kullanır. Bellek tükenince sunucunun takılı kalmak yerine kapanıp yeniden başlaması için `docker-compose.override.yml` dosyasında `server` servisine `mem_limit: 1g` verebilirsiniz. |
+| Bir sunucunun taraması tekrar tekrar başarısız | Sunucu sayfasındaki **Son Tarama** kartı art arda başarısız tarama sayısını ve sonraki deneme zamanını gösterir; hata ayrıntısı `docker compose logs server` çıktısında ve bildirim merkezindedir. Başarısız sunucu diğerlerinden sonra, hata tekrarlarsa 10 dakikadan 6 saate kadar uzayan beklemeyle yeniden denenir; **Yeniden tara** beklemeyi atlar. |
 | E-posta gelmiyor | **Sistem Ayarları → Sunucu yapılandırması** sayfasında SMTP ayarlarını kontrol edip **Deneme e-postası** gönderin. |
 | Güncelleme işi "Zaman aşımı" | Ajan 3 saat içinde sonuç bildirmedi. Sunucuda `journalctl -u netio-patchman-agent.service` çıktısını inceleyin. |
 

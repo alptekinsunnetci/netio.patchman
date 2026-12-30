@@ -56,7 +56,7 @@
   <div class="stat"><p class="stat__label">{{t "host.field.vulns"}}</p><p class="stat__value">{{$h.Vulns.Total}}</p><p class="stat__meta">{{template "sevcounts" $h.Vulns}}</p></div>
   <div class="stat"><p class="stat__label">{{t "host.field.security_updates"}}</p><p class="stat__value">{{$h.SecurityUpdateCount}}</p><p class="stat__meta">{{t "server.updates_total" "n" $h.UpdateCount}}</p></div>
   <div class="stat"><p class="stat__label">{{t "host.field.packages"}}</p><p class="stat__value">{{$h.PackageCount}}</p><p class="stat__meta">{{$h.PackageManager}}</p></div>
-  <div class="stat"><p class="stat__label">{{t "host.field.last_scan"}}</p><p class="stat__value stat__value--sm">{{if $h.LastScanAt.IsZero}}{{t "time.never"}}{{else}}{{ago $h.LastScanAt}}{{end}}</p><p class="stat__meta">{{t "host.field.last_report"}}: {{ago $h.LastReportAt}}</p></div>
+  <div class="stat"><p class="stat__label">{{t "host.field.last_scan"}}</p><p class="stat__value stat__value--sm">{{if $h.LastScanAt.IsZero}}{{t "time.never"}}{{else}}{{ago $h.LastScanAt}}{{end}}</p><p class="stat__meta">{{t "host.field.last_report"}}: {{ago $h.LastReportAt}}</p>{{if gt $h.ScanFailures 0}}<p class="stat__meta text-warning">{{t "host.scan_failing" "n" $h.ScanFailures}}{{if $h.ScanWaiting}} · {{t "host.scan_retry" "time" (long $h.ScanRetryAt)}}{{end}}</p>{{end}}</div>
 </section>
 
 <nav class="tabs" aria-label="{{t "server.tabs"}}">

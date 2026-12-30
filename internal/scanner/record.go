@@ -16,7 +16,10 @@ import (
 //
 // Fields the scanner does not use are dropped on decode. This matters: Ubuntu
 // records for kernel CVEs list every binary package of every affected source
-// package (ecosystem_specific.binaries), up to several MB per record.
+// package (ecosystem_specific.binaries) and every affected version of each
+// (versions), up to several MB per record, and a host can need thousands of
+// them. The explicit version lists are only read by the offline matcher
+// (offlineRecord); api.osv.dev evaluates them itself.
 type Record struct {
 	ID         string     `json:"id"`
 	Summary    string     `json:"summary,omitempty"`
@@ -50,8 +53,6 @@ type affected struct {
 		Type   string              `json:"type"`
 		Events []map[string]string `json:"events"`
 	} `json:"ranges,omitempty"`
-	// Versions lists affected versions explicitly (used offline).
-	Versions          []string   `json:"versions,omitempty"`
 	Severity          []severity `json:"severity,omitempty"`
 	EcosystemSpecific *specific  `json:"ecosystem_specific,omitempty"`
 	DatabaseSpecific  *specific  `json:"database_specific,omitempty"`
@@ -80,11 +81,15 @@ func ParseRecord(data []byte) (Record, error) {
 	var r Record
 	err := json.Unmarshal(data, &r)
 	for i := range r.Affected {
-		r.Affected[i].EcosystemSpecific = r.Affected[i].EcosystemSpecific.compact()
-		r.Affected[i].DatabaseSpecific = r.Affected[i].DatabaseSpecific.compact()
+		r.Affected[i].compact()
 	}
 	r.DatabaseSpecific = r.DatabaseSpecific.compact()
 	return r, err
+}
+
+func (a *affected) compact() {
+	a.EcosystemSpecific = a.EcosystemSpecific.compact()
+	a.DatabaseSpecific = a.DatabaseSpecific.compact()
 }
 
 func (s *specific) compact() *specific {
@@ -96,14 +101,22 @@ func (s *specific) compact() *specific {
 
 // Compact returns the record re-encoded with only the fields the scanner
 // uses, for the record cache. Text fields stay verbatim.
-func (r Record) Compact() ([]byte, error) {
+func (r Record) Compact() ([]byte, error) { return compactJSON(r) }
+
+func compactJSON(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(r); err != nil {
+	if err := enc.Encode(v); err != nil {
 		return nil, err
 	}
 	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+// slim keeps what BuildVulnerability reads from a distribution record, so
+// the parsed record (affected packages, ranges) can be dropped.
+func (r Record) slim() Record {
+	return Record{ID: r.ID, Summary: r.Summary, Details: r.Details, Published: r.Published}
 }
 
 var (

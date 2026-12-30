@@ -457,6 +457,7 @@ scrape_configs:
 | Der Windows-Agent registriert sich nicht oder zeigt keine Updates | `Get-Content C:\ProgramData\netio-patchman\agent.log -Tail 50`. Ist der Windows-Update-Dienst (`wuauserv`) deaktiviert? Nutzt der Server WSUS: Sind die Updates dort genehmigt? |
 | Keine CVEs auf einem Windows-Server | Erreicht der zentrale Server `api.msrc.microsoft.com`? Ist der Microsoft Security Update Guide in der **Serverkonfiguration** eingeschaltet? |
 | Der Schwachstellenscan findet nichts | Erreicht der zentrale Server `api.osv.dev`? Suchen Sie in den Protokollen nach OSV-Fehlern. |
+| Das Dashboard liefert 502 und `docker compose ps` zeigt den Server als `Up (unhealthy)` | Meist ist der Speicher ausgegangen (`journalctl -k --grep=oom` auf dem Host). Docker startet nur beendete Container neu, keine "unhealthy": `docker compose restart server`. Auf 1.3.1 oder neuer aktualisieren: Der Scan von Ubuntu-Servern braucht deutlich weniger Speicher. |
 | Es kommen keine E-Mails an | Senden Sie auf der Seite **Serverkonfiguration** eine Test-E-Mail; der Fehler wird im Dashboard angezeigt. |
 
 Weitere Informationen: [docs/usage.de.md](docs/usage.de.md) (Bedienung des Dashboards, Deutsch); auf Englisch [docs/installation.md](docs/installation.md) (Installation und Betrieb), [docs/usage.md](docs/usage.md) (Bedienung des Dashboards), [docs/api.en.md](docs/api.en.md) (REST-API und Prometheus). Türkische Fassungen: [kurulum.md](docs/kurulum.md), [kullanim.md](docs/kullanim.md), [api.md](docs/api.md).

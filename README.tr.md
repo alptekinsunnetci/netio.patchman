@@ -454,6 +454,7 @@ scrape_configs:
 | Windows ajanı kaydolmuyor veya güncelleme göstermiyor | `Get-Content C:\ProgramData\netio-patchman\agent.log -Tail 50`. Windows Update hizmeti (`wuauserv`) devre dışı mı? Sunucu WSUS'a bağlıysa güncellemeler WSUS'ta onaylanmış mı? |
 | Windows sunucusunda CVE görünmüyor | Merkezi sunucu `api.msrc.microsoft.com` adresine erişebiliyor mu? **Sunucu yapılandırması** sayfasında Microsoft Security Update Guide açık mı? |
 | Açık taraması sonuç vermiyor | Merkezi sunucunun `api.osv.dev` adresine erişimi var mı? Günlüklerde OSV hatası arayın. |
+| Panel 502 veriyor, `docker compose ps` sunucuyu `Up (unhealthy)` gösteriyor | Çoğunlukla bellek yetmemiştir (konakta `journalctl -k --grep=oom`). Docker yalnızca kapanan konteyneri yeniden başlatır, "unhealthy" olanı başlatmaz: `docker compose restart server`. 1.3.1 veya sonrasına güncelleyin: Ubuntu sunucularının taraması çok daha az bellek kullanır. |
 | E-posta gelmiyor | **Sunucu yapılandırması** sayfasından deneme e-postası gönderin; hata mesajı panelde gösterilir. |
 
 Ayrıntılı bilgi: [docs/kurulum.md](docs/kurulum.md) (kurulum ve işletim), [docs/kullanim.md](docs/kullanim.md) (panel kullanımı), [docs/api.md](docs/api.md) (REST API ve Prometheus). İngilizce sürümleri: [installation.md](docs/installation.md), [usage.md](docs/usage.md), [api.en.md](docs/api.en.md).

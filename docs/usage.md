@@ -188,6 +188,8 @@ If several kernels are installed on a server, only the **running kernel** (`unam
 
 On Ubuntu, kernel vulnerabilities are shown under the `linux` source package and can number in the thousands; this comes from the structure of Ubuntu's security data. The first scan can therefore take a few minutes; later scans use the cache.
 
+If a server's scan fails (an OSV error, for example) or the central server stops during the scan (out of memory, for example), that server goes behind the others in the scan queue; if the failure repeats, the next attempt waits, starting at 10 minutes and growing up to 6 hours. One server therefore cannot hold up the scans of the others, and the central server does not run into the same scan after every restart. The **Last Scan** card on the server page shows the number of failed scans in a row and the time of the next attempt; **Rescan** queues the server without waiting. An interrupted scan is also notified; a successful scan resets the count.
+
 The **Apply fix** button updates the packages on every affected server where the fixed version is available in the repositories. On Debian, Ubuntu and Alpine vulnerabilities are shown under the source package name (e.g. `openssl`); netio.patchman determines the binary packages built from that source (`libssl3`, `openssl`) automatically.
 
 ### Resolution statuses

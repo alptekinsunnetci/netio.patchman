@@ -188,6 +188,8 @@ Sind auf einem Server mehrere Kernel installiert, wird nur der **laufende Kernel
 
 Unter Ubuntu werden Kernel-Schwachstellen unter dem Quellpaket `linux` angezeigt und können in die Tausende gehen; das liegt an der Struktur der Sicherheitsdaten von Ubuntu. Der erste Scan kann daher einige Minuten dauern; spätere Scans nutzen den Cache.
 
+Schlägt der Scan eines Servers fehl (z. B. ein OSV-Fehler) oder wird der zentrale Server während des Scans beendet (z. B. Speichermangel), kommt dieser Server in der Scan-Warteschlange hinter die anderen; wiederholt sich der Fehler, wartet der nächste Versuch, beginnend bei 10 Minuten und steigend bis 6 Stunden. So kann ein einzelner Server die Scans der anderen nicht aufhalten, und der zentrale Server läuft nicht nach jedem Neustart in denselben Scan. Die Karte **Letzter Scan** auf der Serverseite zeigt die Zahl der fehlgeschlagenen Scans in Folge und den nächsten Versuch; **Erneut scannen** reiht den Server ohne Wartezeit ein. Ein unterbrochener Scan wird zusätzlich gemeldet; ein erfolgreicher Scan setzt den Zähler zurück.
+
 Die Schaltfläche **Korrektur anwenden** aktualisiert die Pakete auf jedem betroffenen Server, auf dem die korrigierte Version in den Repositorys verfügbar ist. Unter Debian, Ubuntu und Alpine werden Schwachstellen unter dem Namen des Quellpakets angezeigt (z. B. `openssl`); netio.patchman ermittelt die aus dieser Quelle gebauten Binärpakete (`libssl3`, `openssl`) automatisch.
 
 ### Bearbeitungsstatus

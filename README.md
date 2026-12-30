@@ -457,6 +457,7 @@ scrape_configs:
 | The Windows agent does not enroll or shows no updates | `Get-Content C:\ProgramData\netio-patchman\agent.log -Tail 50`. Is the Windows Update service (`wuauserv`) disabled? If the server uses WSUS, are the updates approved there? |
 | No CVEs on a Windows server | Can the central server reach `api.msrc.microsoft.com`? Is the Microsoft Security Update Guide turned on in **Server configuration**? |
 | Vulnerability scanning finds nothing | Can the central server reach `api.osv.dev`? Look for OSV errors in the logs. |
+| The dashboard returns 502 and `docker compose ps` shows the server as `Up (unhealthy)` | Usually out of memory (`journalctl -k --grep=oom` on the host). Docker restarts only containers that exit, not unhealthy ones: `docker compose restart server`. Update to 1.3.1 or later: scanning Ubuntu hosts uses far less memory. |
 | No emails arrive | Send a test email from the **Server configuration** page; the error is shown in the dashboard. |
 
 More information: [docs/installation.md](docs/installation.md) (installation and operation), [docs/usage.md](docs/usage.md) (using the dashboard), [docs/api.en.md](docs/api.en.md) (REST API and Prometheus). Turkish versions: [kurulum.md](docs/kurulum.md), [kullanim.md](docs/kullanim.md), [api.md](docs/api.md).

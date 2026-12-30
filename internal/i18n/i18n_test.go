@@ -188,7 +188,7 @@ func TestReferencedKeysExist(t *testing.T) {
 		"score.category.":       {"vulns", "os_eol", "software_eol", "security_updates"},
 		"score.reason.":         {"severity", "kev", "epss", "overdue"},
 		"score.weight.":         {"critical", "high", "medium", "low", "unknown", "kev", "epss", "overdue", "vuln_cap", "os_eol", "os_soon", "software_eol", "software_eol_cap", "security_update", "security_update_cap"},
-		"notification.": {"vuln_detected", "vulns_detected", "agent_offline", "agent_online", "agent_enrolled", "agent_reenrolled", "job_succeeded", "job_failed", "job_partial", "job_started", "reboot_required", "health_down", "health_up", "resource_high", "resource_ok", "scan_failed", "email_failed",
+		"notification.": {"vuln_detected", "vulns_detected", "agent_offline", "agent_online", "agent_enrolled", "agent_reenrolled", "job_succeeded", "job_failed", "job_partial", "job_started", "reboot_required", "health_down", "health_up", "resource_high", "resource_ok", "scan_failed", "scan_interrupted", "email_failed",
 			"schedule_ran", "schedule_expired", "schedule_missed", "schedule_approval", "schedule_not_approved", "server_update", "risk_expired", "backup_failed", "channel_test", "sla_overdue", "self_update_succeeded", "self_update_failed", "database_imported", "software_changed", "eol_reached", "eol_approaching", "score_below", "health_regressed", "health_aborted", "health_failed", "rollback_done", "rollout_paused", "rollout_failed", "rollout_completed", "drift_detected"},
 		"channel.type.":      {"slack", "teams", "telegram", "webhook", "jira", "servicenow", "glpi", "zabbix", "syslog"},
 		"channel.transport.": {"tls", "tcp", "udp"},

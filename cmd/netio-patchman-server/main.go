@@ -312,7 +312,14 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, bundle *i18n
 		logger.Warn(l.T("log.server.setup_required"), slog.String("url", sys.BaseURLString()+"/setup"))
 	}
 
-	go scan.Run(ctx)
+	// The scanner clears its scan-in-progress mark when stopped; without the
+	// wait, the store could close first and the next start would count that
+	// scan as interrupted.
+	scanDone := make(chan struct{})
+	go func() {
+		defer close(scanDone)
+		scan.Run(ctx)
+	}()
 	go updates.Run(ctx)
 	sched := &schedule.Runner{Store: st, Zone: formatter.Zone(), L: l, Logger: logger}
 	live.OnChange(func(old, cur settings.System) {
@@ -385,6 +392,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, bundle *i18n
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			logger.Error(l.T("log.server.failed"), slog.String("error", err.Error()))
+		}
+		select {
+		case <-scanDone:
+		case <-shutdownCtx.Done():
 		}
 	}
 	logger.Info(l.T("log.server.stopped"))

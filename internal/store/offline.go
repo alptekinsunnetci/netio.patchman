@@ -1,8 +1,6 @@
 package store
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"database/sql"
 	"errors"
@@ -75,15 +73,11 @@ func (s *Store) AddOfflineRecords(ctx context.Context, source string, recs []Off
 	rows := make([][]any, 0, len(recs))
 	var index [][]any
 	for _, r := range recs {
-		var buf bytes.Buffer
-		zw, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-		if _, err := zw.Write(r.Data); err != nil {
+		z, err := gzipBytes(r.Data)
+		if err != nil {
 			return err
 		}
-		if err := zw.Close(); err != nil {
-			return err
-		}
-		rows = append(rows, []any{r.ID, r.Modified, source, buf.Bytes()})
+		rows = append(rows, []any{r.ID, r.Modified, source, z})
 		seen := map[[2]string]bool{}
 		for _, p := range r.Packages {
 			if p[0] == "" || p[1] == "" || seen[p] {

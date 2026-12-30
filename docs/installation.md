@@ -16,6 +16,7 @@ Back to the [README](../README.md) · [User guide](usage.md) · [REST API](api.e
 | more than 500 | 4 cores | 4 GB | 40 GB |
 
 - Docker Engine 24+ and Docker Compose v2.24+, or any Linux distribution to run the binary directly. The values above include the PostgreSQL container.
+- The scan processes a server's OSV records in batches of 200, so Ubuntu servers with thousands of kernel vulnerabilities are scanned within the memory in the table (1.3.0 could use more than 1.5 GB on such servers; fixed in 1.3.1).
 - A domain name the agents can reach and a TLS certificate (recommended).
 - HTTPS (443) access to `api.osv.dev` and `www.cisa.gov` for vulnerability data, and to `api.msrc.microsoft.com` if you manage Windows hosts. Without internet access see [section 8](#8-networks-without-internet-access).
 
@@ -601,6 +602,8 @@ For the REST API and Prometheus metrics see [api.en.md](api.en.md). Keys are cre
 | No CVEs on a Windows host | Check that the central server can reach `api.msrc.microsoft.com` and the Microsoft Security Update Guide setting on the **Server configuration** page. |
 | Agent "Offline" | Check the agent service, HTTPS access to the server and time synchronization. |
 | No vulnerabilities are found | Check the last error in **Settings → Scan status**. Make sure the distribution is supported. |
+| The panel returns 502 and `docker compose ps` shows the server as `Up (unhealthy)` | Usually the server ran out of memory: look for OOM entries in the host's kernel log (`journalctl -k --grep=oom`; on the LXC host for containers). Docker restarts only containers that exit, not unhealthy ones: `docker compose restart server`. Since 1.3.1 scanning Ubuntu hosts uses far less memory. To have the server exit and restart instead of hanging when memory runs out, give the `server` service `mem_limit: 1g` in `docker-compose.override.yml`. |
+| A server's scan fails again and again | The **Last Scan** card on the server page shows the failed scans in a row and the next attempt; the error is in `docker compose logs server` and in the notification center. A failing server is retried after the others, with a wait growing from 10 minutes to 6 hours if it keeps failing; **Rescan** skips the wait. |
 | No e-mails arrive | Check the SMTP settings on **Settings → Server configuration** and send a **Test email**. |
 | An update job "Timed out" | The agent did not report a result within 3 hours. Look at `journalctl -u netio-patchman-agent.service` on the host. |
 

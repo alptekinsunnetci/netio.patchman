@@ -103,18 +103,37 @@ func (s *Store) OSVRecord(ctx context.Context, id string) (modified string, data
 // compacted copy that keeps the fields it uses, with text verbatim).
 // Records cached as plain JSON by earlier versions are still read.
 func (s *Store) SaveOSVRecord(ctx context.Context, id, modified string, data []byte) error {
+	z, err := gzipBytes(data)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO osv_records (id, modified, fetched_at, data) VALUES (?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET modified = excluded.modified, fetched_at = excluded.fetched_at, data = excluded.data`,
+		id, modified, now(), z)
+	return err
+}
+
+// ReplaceOSVRecordData rewrites a cached record's data (re-encoded with
+// fewer fields) and keeps its stamp and fetch time.
+func (s *Store) ReplaceOSVRecordData(ctx context.Context, id string, data []byte) error {
+	z, err := gzipBytes(data)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE osv_records SET data = ? WHERE id = ?`, z, id)
+	return err
+}
+
+func gzipBytes(data []byte) ([]byte, error) {
 	var buf bytes.Buffer
 	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
 	if _, err := zw.Write(data); err != nil {
-		return err
+		return nil, err
 	}
 	if err := zw.Close(); err != nil {
-		return err
+		return nil, err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO osv_records (id, modified, fetched_at, data) VALUES (?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET modified = excluded.modified, fetched_at = excluded.fetched_at, data = excluded.data`,
-		id, modified, now(), buf.Bytes())
-	return err
+	return buf.Bytes(), nil
 }
 
 func gunzip(data []byte) ([]byte, error) {
