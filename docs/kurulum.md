@@ -60,11 +60,13 @@ Varsayılan kurulumda veritabanı, aynı Compose projesindeki PostgreSQL 17 kont
 - PostgreSQL dışarıya port açmaz; yalnızca Compose ağındaki sunucu bağlanır. Elle sorgu için: `docker compose exec postgres psql -U patchman patchman`.
 - Veritabanı `--locale=C` ile oluşturulur: metinler bayt sırasına göre sıralanır, büyük/küçük harf duyarsız karşılaştırmalar (e-posta, grup adı, arama) yalnızca ASCII harflerde yapılır. Bu, önceki SQLite davranışıyla aynıdır.
 
-**Dış bir PostgreSQL** (13 veya üzeri) kullanmak için `.env` dosyasına adresini yazın:
+**Dış bir PostgreSQL** (15 veya üzeri) kullanmak için `.env` dosyasına adresini yazın:
 
 ```sh
 PATCHMAN_DATABASE_URL=postgres://patchman:parola@db.your-domain:5432/patchman?sslmode=verify-full
 ```
+
+`sslmode=verify-ca` kullanıyorsanız veritabanı sunucusunun CA sertifikasını da verin (`sslrootcert=/yol/ca.pem`); verilmezse sunucu adı `verify-full`'daki gibi denetlenir (1.3.2'den itibaren), adres sertifikayla eşleşmelidir.
 
 Kullanıcının veritabanında tablo oluşturma yetkisi olmalıdır (şema açılışta oluşturulur ve güncellenir). Parolayı adrese yazmak yerine bir dosyadan da okutabilirsiniz: `PATCHMAN_DATABASE_PASSWORD_FILE=/run/secrets/db-password`. Bu durumda Compose'daki `postgres` konteyneri çalışmaya devam eder ama kullanılmaz.
 

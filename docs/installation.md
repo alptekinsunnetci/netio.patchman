@@ -61,11 +61,13 @@ By default the database is the PostgreSQL 17 container of the same Compose proje
 - PostgreSQL publishes no port; only the server on the Compose network connects. For manual queries: `docker compose exec postgres psql -U patchman patchman`.
 - The database is created with `--locale=C`: text sorts by byte order and case-insensitive comparisons (e-mail, group name, search) only fold ASCII letters. This matches the earlier SQLite behavior.
 
-To use an **external PostgreSQL** (13 or later), put its address in `.env`:
+To use an **external PostgreSQL** (15 or later), put its address in `.env`:
 
 ```sh
 PATCHMAN_DATABASE_URL=postgres://patchman:password@db.your-domain:5432/patchman?sslmode=verify-full
 ```
+
+With `sslmode=verify-ca` also give the database server's CA certificate (`sslrootcert=/path/ca.pem`); without it the host name is checked as with `verify-full` (since 1.3.2), so the address must match the certificate.
 
 The user needs permission to create tables in the database (the schema is created and upgraded on start). Instead of writing the password into the address you can read it from a file: `PATCHMAN_DATABASE_PASSWORD_FILE=/run/secrets/db-password`. The `postgres` container of the Compose file then keeps running but is not used.
 
